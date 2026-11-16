@@ -4,7 +4,13 @@ import {
   systemFrequencies,
   describeFrequency,
   generateId,
-  resolveTimesOfDay
+  resolveTimesOfDay,
+  WORKOUT_TEMPLATES,
+  workoutPackOf,
+  MAX_EXERCISES,
+  resolveNudgeDelay,
+  NUDGE_DELAY_OPTIONS,
+  NUDGE_MAX_MESSAGE_LEN
 } from '@habit-tracker/core'
 import { EMOJI_CATEGORIES, ALL_EMOJIS, searchEmojis } from './emojiCatalog'
 
@@ -125,6 +131,28 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
   })
   const [emojiOpen, setEmojiOpen] = useState(false)
 
+  // --- v1.2.0: workout pack + reminder + motivational nudge state ---
+  const initialPack = workoutPackOf(initial)
+  const [workoutOn, setWorkoutOn] = useState(Boolean(initialPack))
+  const [packExercises, setPackExercises] = useState(() => (initialPack ? initialPack.exercises.slice() : []))
+  // Reminder (the Android field rides in habit.json; the desktop can now
+  // edit it — full parity — and preserves it untouched when off).
+  const [reminderOn, setReminderOn] = useState(Boolean(initial.reminder && initial.reminder.enabled))
+  const [reminderTime, setReminderTime] = useState(() => {
+    const t = initial.reminder && initial.reminder.time
+    return typeof t === 'string' && /^\d{1,2}:\d{2}$/.test(t) ? t : '09:00'
+  })
+  // The AFTER-the-due-time motivational message.
+  const [nudgeOn, setNudgeOn] = useState(Boolean(initial.nudge && initial.nudge.enabled))
+  const [nudgeDelay, setNudgeDelay] = useState(() => {
+    const own = Number(initial.nudge && initial.nudge.delayMinutes)
+    if (Number.isFinite(own) && own >= 1) return Math.min(240, Math.max(5, Math.round(own)))
+    return resolveNudgeDelay({}, data)
+  })
+  const [nudgeText, setNudgeText] = useState(
+    initial.nudge && typeof initial.nudge.message === 'string' ? initial.nudge.message : ''
+  )
+
   const frequency = freqById[frequencyId] || null
   const categories = (data.categories || []).filter(c => !c.archived)
 
@@ -160,6 +188,45 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
     setSlots(prev => prev.map((s, idx) => (idx === i ? key : s)))
   }
 
+  // --- v1.2.0 handlers: template apply + pack editing ---
+  const applyTemplate = t => {
+    setTitle(t.title)
+    setIcon(t.icon)
+    setWorkoutOn(true)
+    setPackExercises(t.exercises.slice())
+    const freq = frequencies.find(f => f.key === t.frequencyKey)
+    if (freq) {
+      setFrequencyId(freq.id)
+      const fPerDay = Math.max(1, Number(freq.timesPerDay) || 1)
+      setPerDay(fPerDay)
+      setSlots([t.slot || null])
+    }
+    setEmojiOpen(false)
+  }
+
+  const setPackExercise = (i, value) => {
+    setPackExercises(prev => prev.map((e, ei) => (ei === i ? value.slice(0, 60) : e)))
+  }
+  const addPackExercise = () => {
+    setPackExercises(prev => (prev.length >= MAX_EXERCISES ? prev : [...prev, '']))
+  }
+  const removePackExercise = i => {
+    setPackExercises(prev => prev.filter((_, ei) => ei !== i))
+  }
+  const cleanPackExercises = () => {
+    const seen = new Set()
+    const out = []
+    for (const name of packExercises) {
+      const clean = String(name || '').trim()
+      if (!clean) continue
+      const key = clean.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(clean)
+    }
+    return out
+  }
+
   const canSave = title.trim().length > 0 && Boolean(frequency)
 
   const handleSave = () => {
@@ -193,6 +260,23 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
     if (needsPerDay) habitFields.timesPerDay = perDay
     else delete habitFields.timesPerDay
     if (timesOfDay) habitFields.timesOfDay = timesOfDay
+    // v1.2.0 — the reminder preference (same shape the Android editor
+    // writes; kept even when off so re-enabling retains the time).
+    habitFields.reminder = { enabled: reminderOn, time: reminderTime }
+    // v1.2.0 — the workout pack; null clears it (the edit path deletes the
+    // key below, exactly like timesPerDay/timesOfDay).
+    const packList = cleanPackExercises()
+    habitFields.workout = workoutOn && packList.length ? { exercises: packList } : null
+    // v1.2.0 — the motivational nudge: written when enabled OR when the
+    // habit already carried one (off keeps delay + message for later).
+    if (nudgeOn || (initial.nudge && typeof initial.nudge === 'object')) {
+      const nudge = { enabled: nudgeOn, delayMinutes: nudgeDelay }
+      const msg = nudgeText.trim().slice(0, NUDGE_MAX_MESSAGE_LEN)
+      if (msg) nudge.message = msg
+      habitFields.nudge = nudge
+    } else {
+      habitFields.nudge = null
+    }
 
     let habits
     let board
@@ -210,6 +294,14 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
         const next = { ...h, ...habitFields }
         if (!needsPerDay) delete next.timesPerDay
         if (!timesOfDay) delete next.timesOfDay
+        // v1.2.0: null clears the pack / the nudge (desktop mirror of the
+        // mobile updateHabit null semantics — both apps must write the same
+        // data for the same user action).
+        const pack = workoutPackOf({ workout: habitFields.workout })
+        if (pack) next.workout = pack
+        else delete next.workout
+        if (habitFields.nudge && typeof habitFields.nudge === 'object') next.nudge = { ...habitFields.nudge }
+        else delete next.nudge
         return next
       })
       board = data.board || []
@@ -219,6 +311,16 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
         ...habitFields,
         order: (data.habits || []).length,
         createdAt: nowIso
+      }
+      // v1.2.0 create path: drop null pack/nudge (createHabit semantics —
+      // a habit without exercises is not a workout habit).
+      const pack = workoutPackOf({ workout: newHabit.workout })
+      if (pack) newHabit.workout = pack
+      else delete newHabit.workout
+      if (newHabit.nudge && typeof newHabit.nudge === 'object') {
+        newHabit.nudge = { ...newHabit.nudge }
+      } else {
+        delete newHabit.nudge
       }
       habits = [...(data.habits || []), newHabit]
       board = [...(data.board || []), { type: 'habit', habitId: newHabit.id }]
@@ -264,6 +366,30 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
             onPick={e => { setIcon(e); setEmojiOpen(false) }}
             onChange={setIcon}
           />
+        )}
+
+        {/* --- v1.2.0 workout templates (create mode only) --- */}
+        {!isEdit && (
+          <div className="editor-field">
+            <label className="editor-label">Start from a template</label>
+            <div className="chip-row">
+              {WORKOUT_TEMPLATES.map(t => (
+                <button
+                  key={t.key}
+                  type="button"
+                  className="cadence-chip"
+                  onClick={() => applyTemplate(t)}
+                  title={`${t.exercises.join(', ')}`}
+                  aria-label={`Template ${t.label}`}
+                >
+                  <span>{t.icon}</span> {t.label} <small>({t.exercises.length})</small>
+                </button>
+              ))}
+            </div>
+            <p className="editor-hint">
+              Templates pre-fill a workout habit with its exercise pack — everything stays editable below.
+            </p>
+          </div>
         )}
 
         <div className="editor-field">
@@ -386,6 +512,114 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
               ? 'Each pick gets its own check-in on the Today page. “Anytime” occurrences sit in the Anytime section with a ×' + perDay + ' progress.'
               : 'Pick the part of the day this habit belongs to — or leave it as Anytime and check it off whenever it fits.'}
           </p>
+        </div>
+
+        {/* --- v1.2.0 workout pack (the "pack habit") --- */}
+        <div className="editor-field">
+          <label className="editor-label">Workout</label>
+          <label className="setting-item" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={workoutOn}
+              onChange={e => setWorkoutOn(e.target.checked)}
+              aria-label="Track exercises and sets"
+            />
+            <span>Track exercises &amp; sets — a “Log workout” button with your last session pre-filled</span>
+          </label>
+          {workoutOn && (
+            <div>
+              {packExercises.map((name, i) => (
+                <div key={`pack-${i}`} style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                  <input
+                    className="editor-input"
+                    style={{ flex: 1 }}
+                    value={name}
+                    onChange={e => setPackExercise(i, e.target.value)}
+                    placeholder={`Exercise ${i + 1} (e.g. Pull-ups)`}
+                    aria-label={`Pack exercise ${i + 1}`}
+                  />
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => removePackExercise(i)}
+                    aria-label={`Remove exercise ${name || i + 1}`}
+                    title="Remove exercise"
+                  >✕</button>
+                </div>
+              ))}
+              <button type="button" className="btn-soft" onClick={addPackExercise} aria-label="Add exercise to pack">
+                ＋ Add exercise
+              </button>
+              <p className="editor-hint" style={{ marginTop: 6 }}>
+                Weight is optional per set — calisthenics stays bodyweight; add load only when you use it (dip belt, vest, barbell).
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* --- v1.2.0 reminder + motivational nudge (Android parity) --- */}
+        <div className="editor-field">
+          <label className="editor-label">Reminder &amp; nudge</label>
+          <label className="setting-item" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={reminderOn}
+              onChange={e => setReminderOn(e.target.checked)}
+              aria-label="Remind me on due days"
+            />
+            <span>Remind me on due days</span>
+            {reminderOn && (
+              <input
+                type="time"
+                value={reminderTime}
+                onChange={e => setReminderTime(e.target.value || '09:00')}
+                aria-label="Reminder time"
+                style={{ marginLeft: 8 }}
+              />
+            )}
+          </label>
+          <p className="editor-hint" style={{ marginTop: 0, marginBottom: 8 }}>
+            Reminders fire on the Android app (and as desktop notifications while this app is open) — plain local notifications, never the internet.
+          </p>
+          <label className="setting-item" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={nudgeOn}
+              onChange={e => setNudgeOn(e.target.checked)}
+              aria-label="Nudge me if it's still unchecked"
+            />
+            <span>Nudge me if it’s still unchecked</span>
+          </label>
+          {nudgeOn && (
+            <div>
+              <div className="chip-row" style={{ marginBottom: 8 }}>
+                {NUDGE_DELAY_OPTIONS.map(d => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`cadence-chip ${nudgeDelay === d ? 'picked' : ''}`}
+                    onClick={() => setNudgeDelay(d)}
+                    aria-pressed={nudgeDelay === d}
+                    aria-label={`Nudge after ${d} minutes`}
+                  >
+                    +{d < 60 ? ` ${d} min` : ` ${d / 60} h`}
+                  </button>
+                ))}
+              </div>
+              <input
+                className="editor-input"
+                value={nudgeText}
+                onChange={e => setNudgeText(e.target.value)}
+                placeholder="Custom motivational message (leave empty for a built-in one)"
+                maxLength={NUDGE_MAX_MESSAGE_LEN}
+                aria-label="Custom nudge message"
+              />
+              <p className="editor-hint" style={{ marginTop: 6 }}>
+                Fires {nudgeDelay} minutes after the habit’s due time, only on due days and only while it is still
+                unchecked — checking it off cancels today’s nudge. Works with or without the reminder.
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="editor-field">

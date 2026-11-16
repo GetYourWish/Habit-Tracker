@@ -329,6 +329,60 @@ Healing is **idempotent** and must be identical on every platform. It:
   proven by the dual-runtime fixture tests (Vitest under Node, Jest under
   jest-expo/Hermes).
 
+## v1.2.0 additive fields (workout packs, nudges, units) — schemaVersion stays 1
+
+All fields below are **additive**: `validateAndHealData` never touches
+them (unknown habit/completion/settings keys are preserved verbatim), the
+additive rebase carries them along, and old apps simply ignore them.
+Verified by `tests/workouts.test.js` / `tests/reminderplan.test.js`.
+
+### `habit.workout` — the workout pack (strength training / calisthenics)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `workout.exercises` | array of strings | The "pack": the exercises this habit's session should include. Presence of a usable (non-empty) pack makes the habit a **workout habit** |
+
+Sanitizing (`workoutPackOf`): names trimmed, blanks/duplicates
+(case-insensitive) dropped, capped at 30 entries. An empty/absent pack is
+not a workout habit. Calisthenics-first creation templates live in core
+(`WORKOUT_TEMPLATES`); nothing about a created habit is special-cased by
+any logic — the pack is plain user data.
+
+### `completion.sets` — the logged session
+
+| Field | Type | Meaning |
+|---|---|---|
+| `exercise` | string (≤ 60 chars) | Exercise name as typed by the user |
+| `reps` | number 1–1000 | Repetitions in this set |
+| `weight` | number > 0, optional | Load in the user's unit. ABSENT = bodyweight — calisthenics sets carry no key |
+
+Healing does not sanitize `sets` (byte-identical heal rule); the apps
+sanitize on their write paths (`sanitizeWorkoutSets`, order preserved,
+junk dropped, capped at 200 entries per session). Saving a session uses
+**add-or-edit semantics**: the matching completion (slot, or latest
+slotless) receives the log, or a new one is created with it — logging is
+the same action as checking off. The last logged session seeds the next
+one (`draftWorkoutSession` / `draftToSets`).
+
+### `habit.nudge` — the motivational nudge
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled` | boolean | Per-habit opt-in |
+| `delayMinutes` | number 5–240, optional | Minutes after the due moment (default from settings, 30) |
+| `message` | string ≤ 140 chars, optional | Custom motivational text; absent → deterministic built-in pick |
+
+Semantics (core `reminderplan.js` — the SAME planner the Android
+scheduler and the desktop firing loop call): fires at the due time
+(reminder time → first time-of-day slot → global default) + delay, only
+on due days, only while the habit is unsatisfied; a check-in re-syncs the
+plan and cancels today's entry. Works with or without `habit.reminder`.
+
+### `settings.notifications` gains `nudgeEnabled` (boolean, default true —
+master switch) and `nudgeDelayMinutes` (number, clamped 5–240, default
+30). `settings.units` is `'kg' | 'lb'` (default kg) — the display unit for
+workout weights.
+
 ## Additive rebase (SYNC-DESIGN Option A)
 
 `rebaseSaveOntoFresh(nextData, baseData, freshData)` (core, since 1.1.0) is

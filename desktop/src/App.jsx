@@ -7,6 +7,7 @@ import SetupScreen from './components/SetupScreen'
 import HabitEditor from './components/HabitEditor'
 import RecursiveMark from './components/RecursiveMark'
 import { validateAndHealData, checkSchemaVersion, createDefaultData } from '@habit-tracker/core'
+import { dueNotifications, DESKTOP_TICK_MS } from './notifications'
 import { useAppTheme } from './theme'
 import './App.css'
 import './components/habits.css'
@@ -71,6 +72,31 @@ function App() {
       setAutoSync(enabled)
     }).catch(() => {})
   }, [])
+
+  // --- v1.2.0: local reminders + motivational nudges while the app runs ---
+  // The rules come from @habit-tracker/core (the same ones the Android app
+  // schedules OS alarms with); this loop only DISPLAYS the entries that
+  // came due in the last minutes and are still unchecked. Fired ids are
+  // session memory — restart forgets them, but the catch-up window (10 min)
+  // means a restart hours later never replays an old reminder.
+  const firedNotificationsRef = useRef(new Set())
+  useEffect(() => {
+    if (!data || typeof window.api?.showNotification !== 'function') return undefined
+    const tick = () => {
+      try {
+        const due = dueNotifications(data, new Date(), firedNotificationsRef.current)
+        for (const n of due) {
+          firedNotificationsRef.current.add(n.id)
+          window.api.showNotification(n.title, n.body).catch(() => {})
+        }
+      } catch (e) {
+        // A notification loop must never take the tracker down.
+      }
+    }
+    tick()
+    const timer = setInterval(tick, DESKTOP_TICK_MS)
+    return () => clearInterval(timer)
+  }, [data])
 
   // Watch for external file changes (only when autoSync is on)
   useEffect(() => {

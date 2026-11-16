@@ -57,14 +57,14 @@ const dailyHabit = (extra = {}) => ({
 })
 
 describe('notificationSettings — global defaults', () => {
-  test('absent settings default to enabled with a 09:00 default time', () => {
+  test('absent settings default to enabled with a 09:00 default time (+ nudge defaults, v1.2.0)', () => {
     const s = notificationSettings(makeData())
-    expect(s).toEqual({ enabled: true, defaultTime: '09:00' })
+    expect(s).toEqual({ enabled: true, defaultTime: '09:00', nudgeEnabled: true, nudgeDelayMinutes: 30 })
   })
 
   test('an invalid stored defaultTime falls back to 09:00; enabled:false survives', () => {
     const s = notificationSettings(makeData({ settings: { notifications: { enabled: false, defaultTime: '99:99' } } }))
-    expect(s).toEqual({ enabled: false, defaultTime: '09:00' })
+    expect(s).toEqual({ enabled: false, defaultTime: '09:00', nudgeEnabled: true, nudgeDelayMinutes: 30 })
   })
 
   test('a valid defaultTime is preserved', () => {

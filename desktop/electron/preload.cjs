@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('api', {
   refreshData: () => ipcRenderer.invoke('refresh-data'),
   setWatcherEnabled: (enabled) => ipcRenderer.invoke('set-watcher-enabled', enabled),
   getWatcherEnabled: () => ipcRenderer.invoke('get-watcher-enabled'),
+  // v1.2.0: local reminder/nudge toasts while the app runs (offline — the
+  // OS notification surface only; the renderer plans via @habit-tracker/core)
+  showNotification: (title, body) => ipcRenderer.invoke('show-notification', { title, body }),
   onExternalChange: (callback) => {
     const listener = (event, payload) => callback({ payload });
     ipcRenderer.on('external-change', listener);

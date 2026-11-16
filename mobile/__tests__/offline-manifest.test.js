@@ -292,10 +292,11 @@ describe('with-offline-manifest plugin', () => {
       }
     })
 
-    test('declares the exact-alarm pair for the local reminder system', () => {
+    test('declares the exact-alarm pair + VIBRATE for the reminder system and the haptic tick', () => {
       expect(PERMISSIONS_TO_DECLARE).toEqual([
         'android.permission.USE_EXACT_ALARM',
-        'android.permission.SCHEDULE_EXACT_ALARM'
+        'android.permission.SCHEDULE_EXACT_ALARM',
+        'android.permission.VIBRATE'
       ])
     })
 
@@ -383,11 +384,10 @@ describe('with-offline-manifest plugin', () => {
       patched = patchMainManifest(RAW_TEMPLATE_MANIFEST)
     })
 
-    test('deletes all five direct template permission declarations', () => {
+    test('deletes the four blocked direct template declarations; VIBRATE stays declared (v1.2.0)', () => {
       const templateDeclared = [
         'android.permission.INTERNET',
         'android.permission.SYSTEM_ALERT_WINDOW',
-        'android.permission.VIBRATE',
         'android.permission.READ_EXTERNAL_STORAGE',
         'android.permission.WRITE_EXTERNAL_STORAGE'
       ]
@@ -395,9 +395,15 @@ describe('with-offline-manifest plugin', () => {
         const occurrences = patched.split('"' + p + '"').length - 1
         expect(occurrences).toBe(1) // the remove marker only
       }
+      // v1.2.0: VIBRATE is KEPT for the in-app check-in haptic tick — the
+      // template's own declaration survives and NO remove marker is added.
+      const vibrateLines = patched.split('\n').filter(l => l.includes('android.permission.VIBRATE"'))
+      expect(vibrateLines).toHaveLength(1)
+      expect(vibrateLines[0]).not.toContain('tools:node="remove"')
+      expect(vibrateLines[0]).toContain('<uses-permission')
     })
 
-    test('emits exactly one remove marker per blocked permission (29)', () => {
+    test('emits exactly one remove marker per blocked permission (28)', () => {
       for (const p of PERMISSIONS_TO_REMOVE) {
         expect(patched).toContain('<uses-permission android:name="' + p + '" tools:node="remove"/>')
         const occurrences = patched.split('"' + p + '"').length - 1
@@ -415,9 +421,10 @@ describe('with-offline-manifest plugin', () => {
       )
     })
 
-    test('declares the exact-alarm pair in main (reminders work in debug installs too)', () => {
+    test('declares the exact-alarm pair + VIBRATE in main (reminders work in debug installs too)', () => {
       expect(patched).toContain('<uses-permission android:name="android.permission.USE_EXACT_ALARM"/>')
       expect(patched).toContain('<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>')
+      expect(patched).toContain('<uses-permission android:name="android.permission.VIBRATE"/>')
     })
 
     test('drops the https-browsable queries block entirely (comment inside included)', () => {
@@ -461,11 +468,18 @@ describe('with-offline-manifest plugin', () => {
       expect(patchMainManifest(once)).toBe(once)
     })
 
-    test('serialized form: no duplicate markers are inserted', () => {
+    test('serialized form: no duplicate markers are inserted; a stale VIBRATE remove marker is upgraded', () => {
       const once = patchMainManifest(SERIALIZED_TEMPLATE_MANIFEST)
       expect(once.split(INTERNET_REMOVE_MARKER).length - 1).toBe(1)
       expect(once.split('<service android:name="' + FCM_SERVICE_FQCN).length - 1).toBe(1)
       expect(once.split('com.google.firebase.provider.FirebaseInitProvider').length - 1).toBe(1)
+      // v1.2.0 upgrade path: the serialized fixture carries VIBRATE's OLD
+      // remove marker (pre-haptic plugin output). Stage A strips it and
+      // leaves exactly one plain declaration — a marker + declaration pair
+      // would cancel out at merge time.
+      const vibrateLines = once.split('\n').filter(l => l.includes('android.permission.VIBRATE"'))
+      expect(vibrateLines).toHaveLength(1)
+      expect(vibrateLines[0]).not.toContain('tools:node="remove"')
       // stage A strips the firebase push meta-data too (belt and braces
       // with stage B) — note the firebase CLASS NAMES legitimately remain
       // as our component remove markers; the meta-data ENTRIES must not.

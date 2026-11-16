@@ -9,9 +9,12 @@ Habit Tracker keeps your habits and history in a file you control. There is no a
 - Decide how often each habit is due, from every day to selected weekly, monthly, or yearly schedules.
 - Set more than one check-in per day and place each one in the part of the day where it belongs — a once-a-day habit can also pick its part of the day (for example “every day, in the morning”).
 - Check off today’s habits, undo an accidental check-in, and see what is resting today.
+- Track strength training and calisthenics: give a habit a **workout pack** (the exercise list it should include), then log **sets × reps** from the Today page — with your last session pre-filled. Weight is optional per set, so bodyweight exercises stay simple; add load when you use a dip belt, vest, or barbell. Start from built-in packs like *Calisthenics — Push/Pull/Legs* or define every exercise yourself.
+- Get optional local reminders on Android — per habit, at the times you choose.
+- Add a **motivational nudge** per habit: a message that fires a while after the habit’s due time (default 30 minutes) — but only while it is still unchecked, and cancelled the moment you check it off. Write your own message for each habit or use a built-in one.
+- Feel a light haptic tick on every Android check-in.
 - Organize habits into custom groups with names and colors.
 - Review 30- or 90-day progress, consistency, check-ins, perfect days, and streaks.
-- Get optional local reminders on Android — per habit, at the times you choose.
 - Archive habits without losing their history, or permanently delete ones you no longer need.
 - Use the same data on Windows and Android through an optional synced folder.
 
@@ -96,6 +99,7 @@ Habit Tracker is **local-first**: your data is stored in one `habit.json` file r
 | `POST_NOTIFICATIONS` | show the local habit reminders (Android 13+) |
 | `RECEIVE_BOOT_COMPLETED` | re-arm scheduled reminders after a reboot |
 | `USE_EXACT_ALARM` / `SCHEDULE_EXACT_ALARM` | fire reminders at the exact chosen time |
+| `VIBRATE` | the light in-app haptic tick when you check a habit off (v1.3.0); a normal install-time permission with no privacy surface |
 | `<app>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | injected by Android's build tools themselves for Android 14+ receivers; a signature-level self-marker with no capability — it cannot be removed and grants nothing |
 
 That is the entire list. No `INTERNET`, no `ACCESS_NETWORK_STATE`, no `WAKE_LOCK`, no push/attribution/badge permissions — even if a future dependency tried to re-introduce one, the removal markers in the main manifest block it from every variant. On top of that, every network-named component is pulled out of the merged manifest: the FCM push services and receiver, Firebase's auto-init provider, and the datatransport upload pipeline. `expo-notifications` itself stays (it is what schedules the local reminders) and is verifiably offline-capable: with zero network permissions, the operating system itself blocks any socket it could ever try to open.
@@ -109,19 +113,30 @@ In **Settings**, you can:
 - View or change the data folder on desktop, or choose a different sync folder on Android.
 - Create a backup immediately with **Backup now**.
 - Turn automatic refresh from the sync folder on or off.
-- On Android, manage **reminders**: a master switch, a default reminder time, and a test reminder.
+- Manage **notifications**: the reminder master switch and default time, the motivational-nudge master switch and its default delay, a test notification, and (for workout logs) the weight unit, kg or lb.
 - Choose a light, dark, or system theme.
 - Set the first day of the week used in weekly views and streak calculations.
 
-### Reminders (Android)
+### Reminders and motivational nudges
 
-The Android app can remind you about individual habits with local notifications:
+Both apps can notify you about individual habits, entirely locally:
 
-- Open any habit in the editor and turn on **Remind me on due days**, then pick the time.
-- Habits without their own time use the **default reminder time** from Settings, or the time suggested by their part of the day (morning habits remind in the morning, and so on).
-- Reminders only fire on days the habit is actually scheduled, and once you check the habit off, that day’s reminder is skipped.
-- Reminders are re-armed every time you open the app and survive phone restarts.
-- They are plain local notifications — no account, no servers, no internet use. If Android has notifications turned off for the app, Settings will point you to the right system screen to allow them.
+- **Reminders** fire at the habit’s due time. Open any habit in the editor, turn on **Remind me on due days**, and pick the time. Habits without their own time use the default from Settings or the time suggested by their part of the day.
+- **Motivational nudges** (v1.3.0) fire a while *after* the due time — 30 minutes by default, per-habit configurable — and only while the habit is still unchecked; checking it off cancels today’s nudge. Each habit can carry its own message (“You didn’t come this far to stop here.”) or fall back to a built-in one.
+- They only fire on days the habit is actually due, and are re-armed every time the app data changes or you open the app.
+- On Android they are OS-scheduled and survive phone restarts. On desktop they appear as toasts while Habit Tracker is running — a desktop has no way to wake itself up, so a nudge scheduled while the desktop app is closed simply waits for the phone (or the app window) to handle it.
+- They are plain local notifications — no account, no servers, no internet use. On Android, notifications ring in their own channels (“Habit reminders” and “Motivational nudges”) so you can tune or silence each kind in the system settings.
+
+### Workout habits (strength training / calisthenics, v1.3.0)
+
+A habit can carry a **workout pack** — the list of exercises the session should include:
+
+- In the habit editor turn on **Track exercises & sets**, add your exercises (or start from a built-in template like *Calisthenics — Push*), and save.
+- On **Today**, a 🏋️ **Log workout** button appears next to the check circle. It opens the session logger with the pack’s exercises and your **last session’s numbers pre-filled** — beat your last time, or edit everything freely.
+- Reps are required per set; weight is **optional** (kg or lb, from Settings). A bodyweight set simply has no weight — add it only for loaded work (dip belt, weighted vest, barbell).
+- Saving logs the session **and** checks the habit off in one action; opening the logger on an already-checked habit edits today’s log instead of stacking a duplicate check-in. The plain check circle still works for a quick check-in without a log.
+- If Android has notifications turned off for the app, Settings will point you to the right system screen to allow them.
+- Logs ride inside the same `habit.json` (on each check-in’s `sets`), so they sync between Windows and Android like everything else.
 
 The apps create rolling backups before risky changes and keep recent copies. On desktop, backups are kept in a `.backups` folder beside `habit.json`. If the app detects a damaged data file, it offers recovery choices instead of silently overwriting it.
 

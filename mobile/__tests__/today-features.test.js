@@ -21,6 +21,18 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 24, bottom: 24, left: 0, right: 0 })
 }))
 
+// FIXED calendar date for this suite (v1.2.0 flake fix): the resting test
+// uses a Mondays-only weekly habit and used to rely on the runner's REAL
+// weekday — it passed only when the suite happened to run on a non-Monday
+// ("the test clock reads Sunday" was true the day it was written and false
+// every Monday since). Pinning the hook — and deriving the localYmd fixture
+// below from the same constant — makes the suite deterministic by weekday
+// AND timezone.
+const FIXED_TODAY = '2026-11-15' // a Sunday
+jest.mock('../src/hooks/useToday.js', () => ({
+  useToday: () => '2026-11-15'
+}))
+
 const theme = buildTheme('dark', 'dark')
 
 const FREQ_DAILY = 'f-daily'
@@ -171,15 +183,11 @@ describe('TodayScreen (desktop TodayView parity)', () => {
   })
 
   test('an anytime check writes a slotless completion; a done slot check undoes it', async () => {
-    // LOCAL date — the same convention the app records completions under
-    // (SCHEMA.md). The UTC-derived date used before matched the Today
-    // screen's local "today" only when the runner's local date happened to
-    // equal the UTC date, so the test flaked by timezone and hour.
-    const localYmd = () => {
-      const d = new Date()
-      const p = n => String(n).padStart(2, '0')
-      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-    }
+    // FIXED date — the same constant the mocked useToday returns, so the
+    // seeded completion lands on the screen's "today" regardless of the
+    // runner's real clock (timezone/hour flakes were fixed here before;
+    // the weekday flake is the same class).
+    const localYmd = () => FIXED_TODAY
     const data = makeData({
       habits: [
         { id: 'h-walk', title: 'Walk', icon: '🚶', color: '#84cc16', frequencyId: FREQ_DAILY, archived: false, timesPerDay: 2, timesOfDay: ['morning', 'evening'] }

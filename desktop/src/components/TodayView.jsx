@@ -7,9 +7,13 @@ import {
   resolveTimesOfDay,
   slotForHour,
   systemFrequencies,
+  isWorkoutHabit,
+  hasWorkoutLog,
+  sanitizeWorkoutSets,
   TIME_OF_DAY_SLOTS
 } from '@habit-tracker/core'
 import { useToday } from '../hooks/useToday'
+import WorkoutLogDialog from './WorkoutLogDialog'
 
 // TodayView — the app's main page: everything that should be done TODAY,
 // grouped by the part of the day it belongs to. A habit set to "twice a
@@ -51,8 +55,8 @@ function last7Days(today) {
 // One checkable occurrence of a habit today.
 // kind: 'slot' (a specific time-of-day) | 'multi' (one or more anytime
 // occurrences collapsed into a single row) | 'resting' (not due today)
-function buildOccurrence(habit, frequency, status, kind, slotKey, streak, weekCounts, count, doneCount, dayDone) {
-  const base = { habit, frequency, status, kind, slotKey, streak, weekCounts, count: count || 1, dayDone: dayDone || 0 }
+function buildOccurrence(habit, frequency, status, kind, slotKey, streak, weekCounts, count, doneCount, dayDone, loggedToday) {
+  const base = { habit, frequency, status, kind, slotKey, streak, weekCounts, count: count || 1, dayDone: dayDone || 0, loggedToday: Boolean(loggedToday) }
   if (kind === 'slot') {
     const s = status.slots.find(x => x.key === slotKey) || { key: slotKey, done: 0, satisfied: false }
     return { ...base, done: s.satisfied, doneCount: s.done }
@@ -72,6 +76,8 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
   const nowHour = new Date().getHours()
   const currentSlot = slotForHour(nowHour)
   const [showResting, setShowResting] = useState(false)
+  // v1.2.0: the occurrence whose workout session is being logged (null = closed).
+  const [loggingOcc, setLoggingOcc] = useState(null)
 
   const freqById = useMemo(() => {
     const map = {}
@@ -132,13 +138,14 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
       const dayComps = (completionsByHabit[habit.id] || []).filter(c => c.date === today)
       const slotlessDone = dayComps.filter(c => !c.slot).length
       const dayDone = dayComps.length
+      const loggedToday = dayComps.some(c => hasWorkoutLog(c))
       const slotKeys = slots.filter(k => k)
       const anytimeCount = status.perDay - slotKeys.length
       for (const key of slotKeys) {
-        byKey[key].push(buildOccurrence(habit, frequency, status, 'slot', key, streak, weekCounts, 1, 0, dayDone))
+        byKey[key].push(buildOccurrence(habit, frequency, status, 'slot', key, streak, weekCounts, 1, 0, dayDone, loggedToday))
       }
       if (anytimeCount > 0) {
-        anytime.push(buildOccurrence(habit, frequency, status, 'multi', null, streak, weekCounts, anytimeCount, slotlessDone, dayDone))
+        anytime.push(buildOccurrence(habit, frequency, status, 'multi', null, streak, weekCounts, anytimeCount, slotlessDone, dayDone, loggedToday))
       }
     }
     return { byKey, anytime, resting }
@@ -203,6 +210,48 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
         if (idx >= 0) completions.splice(idx, 1)
       }
     }
+    onSave({
+      ...data,
+      completions,
+      meta: { ...(data.meta || {}), updatedAt: new Date().toISOString() }
+    })
+  }
+
+  // v1.2.0 — save a workout session: add-or-edit semantics, the desktop
+  // mirror of the mobile actions.logWorkoutCompletion (both apps must write
+  // byte-identical structures for the same action):
+  //   - the matching completion (slot, or latest slotless) gets the log;
+  //   - none exists yet → create one carrying `sets`.
+  const saveWorkoutLog = ({ habitId, date, slot, sets }) => {
+    const cleanSets = sanitizeWorkoutSets(sets)
+    const completions = [...(data.completions || [])]
+    const existing = completions.filter(c => c.habitId === habitId && c.date === date)
+    const target = slot
+      ? existing.filter(c => c.slot === slot).pop()
+      : existing.filter(c => !c.slot).pop()
+
+    if (target) {
+      const idx = completions.findIndex(c => c.id === target.id)
+      const next = { ...target }
+      if (cleanSets) next.sets = cleanSets
+      else delete next.sets
+      completions[idx] = next
+    } else {
+      const newId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      const completion = {
+        id: newId,
+        habitId,
+        date,
+        note: '',
+        createdAt: new Date().toISOString()
+      }
+      if (slot) completion.slot = slot
+      if (cleanSets) completion.sets = cleanSets
+      completions.push(completion)
+    }
+    setLoggingOcc(null)
     onSave({
       ...data,
       completions,
@@ -281,6 +330,7 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
                 occ={occ}
                 onToggle={() => toggleOccurrence(occ)}
                 onEdit={() => onEditHabit(occ.habit)}
+                onLogWorkout={isWorkoutHabit(occ.habit) ? () => setLoggingOcc(occ) : null}
               />
             ))}
           </div>
@@ -302,15 +352,28 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
                 toggleOccurrence({ ...item, kind: 'multi', slotKey: null, count: 999999 })
               }}
               onEdit={() => onEditHabit(item.habit)}
+              onLogWorkout={null}
             />
           ))}
         </>
+      )}
+
+      {/* v1.2.0 — the workout set logger (opens from the dumbbell button) */}
+      {loggingOcc && (
+        <WorkoutLogDialog
+          habit={loggingOcc.habit}
+          today={today}
+          data={data}
+          occ={loggingOcc}
+          onSave={saveWorkoutLog}
+          onClose={() => setLoggingOcc(null)}
+        />
       )}
     </div>
   )
 }
 
-function OccurrenceRow({ occ, onToggle, onEdit }) {
+function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
   const { habit, frequency, status, kind, slotKey, done, count, doneCount, dayDone } = occ
   const color = habit.color || (frequency && frequency.color) || '#34d399'
   const cadence = describeFrequency(frequency, habit)
@@ -363,6 +426,17 @@ function OccurrenceRow({ occ, onToggle, onEdit }) {
         </div>
       )}
       <div className="habit-actions">
+        {onLogWorkout && kind !== 'resting' && (
+          <button
+            className={`workout-log-btn ${occ.loggedToday ? 'logged' : ''}`}
+            onClick={onLogWorkout}
+            title={occ.loggedToday ? 'View / edit today’s workout log' : 'Log workout (sets × reps, weight optional)'}
+            aria-label={`Log workout for ${habit.title}`}
+            style={{ '--habit-color': color }}
+          >
+            🏋️
+          </button>
+        )}
         <button
           className={`slot-check ${done ? 'on' : ''}`}
           onClick={onToggle}

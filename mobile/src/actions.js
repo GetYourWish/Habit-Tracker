@@ -11,7 +11,13 @@
 // the habit-model transforms only (updateSettings survives — theme and
 // weekStartsOn live in data.settings).
 
-import { generateId, effectiveTimesPerDay, resolveTimesOfDay } from '@habit-tracker/core'
+import {
+  generateId,
+  effectiveTimesPerDay,
+  resolveTimesOfDay,
+  sanitizeWorkoutSets,
+  workoutPackOf
+} from '@habit-tracker/core'
 
 function withMeta(data, now) {
   return { ...data, meta: { ...(data.meta || {}), updatedAt: now } }
@@ -46,6 +52,18 @@ export function createHabit(data, fields, now) {
   if (fields.reminder && typeof fields.reminder === 'object') {
     newHabit.reminder = { ...fields.reminder }
   }
+  // v1.2.0 motivational nudge preference (per-habit AFTER-the-due-time
+  // message; planning rules live in core/reminderplan.js). Kept even when
+  // OFF so toggling back on later retains the chosen delay + message.
+  if (fields.nudge && typeof fields.nudge === 'object') {
+    newHabit.nudge = { ...fields.nudge }
+  }
+  // v1.2.0 workout pack (the calisthenics/strength exercise list this habit
+  // is supposed to include — the "pack habit" the user asked for).
+  const pack = workoutPackOf({ workout: fields.workout })
+  if (pack) {
+    newHabit.workout = pack
+  }
   return withMeta(
     {
       ...data,
@@ -57,8 +75,9 @@ export function createHabit(data, fields, now) {
 }
 
 // desktop HabitEditor.handleSave (edit path): the editor's fields merged
-// over the existing habit. timesPerDay/timesOfDay are REPLACED when present
-// in the patch, dropped when null (back to the frequency default).
+// over the existing habit. timesPerDay/timesOfDay/workout are REPLACED when
+// present in the patch, dropped when null (back to the frequency default /
+// a plain non-workout habit). reminder/nudge ride as whole objects.
 export function updateHabit(data, habitId, fields, now) {
   return withMeta(
     {
@@ -73,6 +92,17 @@ export function updateHabit(data, habitId, fields, now) {
         if ('timesOfDay' in fields) {
           if (fields.timesOfDay == null) delete next.timesOfDay
           else next.timesOfDay = fields.timesOfDay.slice()
+        }
+        // v1.2.0: workout pack — null (or an empty list) CLEARS it; a
+        // valid list sanitizes through core (dedupe, trim, cap).
+        if ('workout' in fields) {
+          const pack = workoutPackOf({ workout: fields.workout })
+          if (pack) next.workout = pack
+          else delete next.workout
+        }
+        if ('nudge' in fields) {
+          if (fields.nudge && typeof fields.nudge === 'object') next.nudge = { ...fields.nudge }
+          else delete next.nudge
         }
         return next
       })
@@ -150,6 +180,47 @@ export function toggleHabitCompletion(data, { habitId, date, slot, count = 1 }, 
       const idx = completions.findIndex(c => c.id === target.id)
       if (idx >= 0) completions.splice(idx, 1)
     }
+  }
+  return withMeta({ ...data, completions }, now)
+}
+
+// --- Workout logs (v1.2.0 strength/calisthenics model) ----------------------
+//
+// Record (or edit) one workout session on a habit: a completion carrying
+// `sets` — [{ exercise, reps, weight? }] with weight OPTIONAL (bodyweight
+// sets simply omit it; see core/src/workouts.js). Mirrors the toggle
+// semantics of toggleHabitCompletion:
+//  - `slot` set: the matching completion for that slot gets the log, or a
+//    new one is created with it
+//  - `slot` null: the LATEST slotless completion of the day gets the log,
+//    or a new one is created
+// So opening the logger on an already-checked habit EDITS today's log
+// instead of stacking a duplicate check-in.
+export function logWorkoutCompletion(data, { habitId, date, slot, sets }, now) {
+  const cleanSets = sanitizeWorkoutSets(sets)
+  const completions = [...(data.completions || [])]
+  const existing = completions.filter(c => c.habitId === habitId && c.date === date)
+  const target = slot
+    ? existing.filter(c => c.slot === slot).pop()
+    : existing.filter(c => !c.slot).pop()
+
+  if (target) {
+    const idx = completions.findIndex(c => c.id === target.id)
+    const next = { ...target }
+    if (cleanSets) next.sets = cleanSets
+    else delete next.sets
+    completions[idx] = next
+  } else {
+    const completion = {
+      id: generateId(),
+      habitId,
+      date,
+      note: '',
+      createdAt: now
+    }
+    if (slot) completion.slot = slot
+    if (cleanSets) completion.sets = cleanSets
+    completions.push(completion)
   }
   return withMeta({ ...data, completions }, now)
 }

@@ -14,7 +14,7 @@ import {
   requestReminderPermission,
   getReminderPermission
 } from '../notifications/reminders.js'
-import { notificationSettings, DEFAULT_SETTINGS_NOTIFICATIONS } from '../notifications/plan.js'
+import { notificationSettings, DEFAULT_SETTINGS_NOTIFICATIONS, NUDGE_DELAY_OPTIONS } from '../notifications/plan.js'
 import { SPACING, TYPE, ACCENTS } from '../theme.js'
 import appJson from '../../app.json'
 
@@ -52,6 +52,31 @@ export function SettingsScreen({
   const settings = (data && data.settings) || {}
   const weekStartsOn = settings.weekStartsOn ?? 1
   const notif = notificationSettings(data)
+  const units = settings.units === 'lb' ? 'lb' : 'kg'
+
+  const setUnits = value => {
+    store
+      .mutate((d, now) => updateSettings(d, { units: value }, now))
+      .catch(() => setSnack('Could not save the setting'))
+  }
+
+  const setNudgeSetting = patch => {
+    store
+      .mutate((d, now) =>
+        updateSettings(
+          d,
+          {
+            notifications: {
+              ...DEFAULT_SETTINGS_NOTIFICATIONS,
+              ...(d.settings && d.settings.notifications),
+              ...patch
+            }
+          },
+          now
+        )
+      )
+      .catch(() => setSnack('Could not save the setting'))
+  }
 
   // Check the OS permission once when the section first matters (master
   // switch ON) so a revoked permission is visible immediately.
@@ -321,6 +346,67 @@ export function SettingsScreen({
             Reminders fire only on days a habit is due, skip the day once it’s checked
             off, and are re-armed every time you open the app.
           </Text>
+        </SectionCard>
+
+        {/* ---- Motivational nudges (v1.2.0) ---- */}
+        <SectionCard theme={theme} title="Motivational nudges">
+          <Text style={{ color: theme.textSecondary, ...TYPE.caption, marginBottom: SPACING.sm }}>
+            An extra message a while AFTER a habit’s due time — fired only while it is
+            still unchecked, and cancelled the moment you check it off. Each habit opts
+            in from its editor and can carry its own message.
+          </Text>
+          <SettingsRow
+            theme={theme}
+            icon="fire-alert"
+            label="Nudges"
+            hint="Master switch — each habit opts in from its editor"
+            control={
+              <Switch
+                value={notif.nudgeEnabled}
+                onValueChange={value => setNudgeSetting({ nudgeEnabled: value })}
+                trackColor={{ true: theme.flowState, false: theme.rowFillSelected }}
+                thumbColor="#ffffff"
+                accessibilityLabel="Motivational nudges"
+              />
+            }
+          />
+          <SettingsRow
+            theme={theme}
+            icon="timer-sand"
+            label="Default delay after due time"
+            hint="Habits can override this with their own delay"
+          />
+          <View style={{ marginTop: -4, marginBottom: SPACING.xs }}>
+            <Segmented
+              theme={theme}
+              options={NUDGE_DELAY_OPTIONS.map(d => ({ label: d < 60 ? `${d}m` : `${d / 60}h`, value: d }))}
+              value={notif.nudgeDelayMinutes}
+              onChange={value => setNudgeSetting({ nudgeDelayMinutes: value })}
+              accessibilityLabel="Default nudge delay"
+            />
+          </View>
+          <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: SPACING.xs }}>
+            Like reminders, nudges are plain local notifications — no account, no servers,
+            no internet use.
+          </Text>
+        </SectionCard>
+
+        {/* ---- Strength training (v1.2.0) ---- */}
+        <SectionCard theme={theme} title="Strength training">
+          <Text style={{ color: theme.textSecondary, ...TYPE.caption, marginBottom: SPACING.sm }}>
+            Weight unit shown in workout logs. Weight is optional per set — bodyweight
+            exercises simply leave it empty.
+          </Text>
+          <Segmented
+            theme={theme}
+            options={[
+              { label: 'Kilograms (kg)', value: 'kg' },
+              { label: 'Pounds (lb)', value: 'lb' }
+            ]}
+            value={units}
+            onChange={setUnits}
+            accessibilityLabel="Weight unit"
+          />
         </SectionCard>
 
         {/* ---- Appearance ---- */}

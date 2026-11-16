@@ -1,5 +1,10 @@
 import { useState } from 'react'
 import { applyTheme, readStoredTheme } from '../theme'
+import {
+  notificationSettings,
+  DEFAULT_SETTINGS_NOTIFICATIONS,
+  NUDGE_DELAY_OPTIONS
+} from '@habit-tracker/core'
 
 // Settings — lean habit-app settings: data file, appearance, calendar.
 // (Retired task-management settings — difficulties, scoring, dashboard
@@ -13,6 +18,22 @@ function Settings({ data, onSave, dataFile, conflicts, onBackupNow, onOpenFolder
 
   const settings = data?.settings || {}
   const theme = settings.theme || readStoredTheme()
+  const notif = notificationSettings(data)
+
+  const updateNotificationSetting = (patch) => {
+    onSave({
+      ...data,
+      settings: {
+        ...settings,
+        notifications: {
+          ...DEFAULT_SETTINGS_NOTIFICATIONS,
+          ...(settings.notifications || {}),
+          ...patch
+        }
+      },
+      meta: { ...(data?.meta || {}), updatedAt: new Date().toISOString() }
+    })
+  }
 
   const updateSetting = (key, value) => {
     onSave({
@@ -71,6 +92,8 @@ function Settings({ data, onSave, dataFile, conflicts, onBackupNow, onOpenFolder
 
       <div className="settings-tabs">
         <button className={`tab ${activeTab === 'data' ? 'active' : ''}`} onClick={() => setActiveTab('data')}>Data</button>
+        <button className={`tab ${activeTab === 'notifications' ? 'active' : ''}`} onClick={() => setActiveTab('notifications')}>Notifications</button>
+        <button className={`tab ${activeTab === 'strength' ? 'active' : ''}`} onClick={() => setActiveTab('strength')}>Strength</button>
         <button className={`tab ${activeTab === 'appearance' ? 'active' : ''}`} onClick={() => setActiveTab('appearance')}>Appearance</button>
         <button className={`tab ${activeTab === 'calendar' ? 'active' : ''}`} onClick={() => setActiveTab('calendar')}>Calendar</button>
         <button className={`tab ${activeTab === 'about' ? 'active' : ''}`} onClick={() => setActiveTab('about')}>About</button>
@@ -151,6 +174,112 @@ function Settings({ data, onSave, dataFile, conflicts, onBackupNow, onOpenFolder
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {activeTab === 'notifications' && (
+          <div className="settings-section">
+            <h3>Reminders</h3>
+            <p className="setting-note">
+              Per-habit local notifications. On Android they fire on time through OS alarms;
+              here they appear as desktop toasts while Habit Tracker is running. The same
+              settings apply on both devices — each habit opts in from its editor.
+            </p>
+            <div className="setting-item">
+              <label className="sync-toggle-label">
+                <span>Habit reminders (master switch)</span>
+                <label className="toggle-switch">
+                  <input
+                    type="checkbox"
+                    checked={notif.enabled}
+                    onChange={e => updateNotificationSetting({ enabled: e.target.checked })}
+                  />
+                  <span className="toggle-slider"></span>
+                </label>
+              </label>
+            </div>
+            <div className="setting-item">
+              <label>Default reminder time</label>
+              <input
+                type="time"
+                value={notif.defaultTime}
+                onChange={e => updateNotificationSetting({ defaultTime: e.target.value || '09:00' })}
+                aria-label="Default reminder time"
+              />
+              <p className="setting-note">Used by habits that don’t pick their own time.</p>
+            </div>
+
+            <h3 style={{ marginTop: 18 }}>Motivational nudges</h3>
+            <p className="setting-note">
+              An extra message a while AFTER a habit’s due time — fired only while it is still
+              unchecked, and cancelled the moment you check it off. Each habit opts in and can
+              carry its own message.
+            </p>
+            <div className="setting-item">
+              <label className="sync-toggle-label">
+                <span>Nudges (master switch)</span>
+                <label className="toggle-switch">
+                  <input
+                    type="checkbox"
+                    checked={notif.nudgeEnabled}
+                    onChange={e => updateNotificationSetting({ nudgeEnabled: e.target.checked })}
+                  />
+                  <span className="toggle-slider"></span>
+                </label>
+              </label>
+            </div>
+            <div className="setting-item">
+              <label>Default delay after due time</label>
+              <select
+                value={notif.nudgeDelayMinutes}
+                onChange={e => updateNotificationSetting({ nudgeDelayMinutes: parseInt(e.target.value, 10) })}
+                aria-label="Default nudge delay"
+              >
+                {NUDGE_DELAY_OPTIONS.map(d => (
+                  <option key={d} value={d}>{d < 60 ? `${d} minutes` : `${d / 60} hour${d > 60 ? 's' : ''}`}</option>
+                ))}
+              </select>
+              <p className="setting-note">Habits can override this with their own delay.</p>
+            </div>
+
+            <h3 style={{ marginTop: 18 }}>Test</h3>
+            <div className="setting-item">
+              <div className="data-actions">
+                <button
+                  className="action-btn"
+                  onClick={() => {
+                    if (typeof window.api?.showNotification === 'function') {
+                      window.api.showNotification('⏰ Habit Tracker', 'This is a reminder — “time to check it off.”').catch(() => {})
+                      window.api.showNotification('💪 Habit Tracker', 'And this is a motivational nudge — what you’ll see when a habit is still unchecked after its due time.').catch(() => {})
+                    }
+                  }}
+                >
+                  Show sample notifications
+                </button>
+              </div>
+              <p className="setting-note">Everything is local — no account, no servers, no internet use.</p>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'strength' && (
+          <div className="settings-section">
+            <h3>Strength training</h3>
+            <div className="setting-item">
+              <label>Weight unit</label>
+              <select
+                value={settings.units === 'lb' ? 'lb' : 'kg'}
+                onChange={e => updateSetting('units', e.target.value)}
+                aria-label="Weight unit"
+              >
+                <option value="kg">Kilograms (kg)</option>
+                <option value="lb">Pounds (lb)</option>
+              </select>
+              <p className="setting-note">
+                Shown in workout logs. Weight is optional per set — bodyweight exercises simply
+                leave it empty (dip-belt and barbell sets are where it matters).
+              </p>
+            </div>
           </div>
         )}
 

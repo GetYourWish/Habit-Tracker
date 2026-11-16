@@ -942,3 +942,24 @@
   .today-progress-ring { width: 70px; height: 70px; }
   .emoji-grid { grid-template-columns: repeat(6, 1fr); }
 }
+
+/* ============ v1.2.0 workout log button ============ */
+
+.workout-log-btn {
+  border: 1.5px solid var(--border-color, #d9dee8);
+  background: var(--bg-secondary, #f3f5fa);
+  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  font-size: 1rem;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.15s, border-color 0.15s, transform 0.05s;
+}
+.workout-log-btn:hover { border-color: var(--habit-color, #34d399); }
+.workout-log-btn:active { transform: scale(0.96); }
+.workout-log-btn.logged {
+  border-color: var(--habit-color, #34d399);
+  background: color-mix(in srgb, var(--habit-color, #34d399) 18%, transparent);
+}

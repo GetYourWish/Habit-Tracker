@@ -20,12 +20,16 @@ import {
   resolveTimesOfDay,
   slotForHour,
   systemFrequencies,
+  isWorkoutHabit,
+  hasWorkoutLog,
   TIME_OF_DAY_SLOTS
 } from '@habit-tracker/core'
 import { toggleHabitCompletion, frequencyFor } from '../actions.js'
 import { useToday } from '../hooks/useToday.js'
+import { checkInTick } from '../haptics.js'
 import { SPACING, TYPE } from '../theme.js'
 import { GlassCard, FilledButton, Snackbar } from './ui.js'
+import { WorkoutSheet } from './WorkoutSheet.js'
 
 // Fallback cadence for habits with a broken frequency reference (desktop
 // TodayView parity — legacy files get working rows, never dead check rows).
@@ -130,13 +134,17 @@ function withAlpha(hex, alpha) {
 }
 
 // One checkable occurrence of a habit today (desktop OccurrenceRow parity).
-function OccurrenceRow({ theme, occ, onToggle, onEdit }) {
+// Workout habits (v1.2.0) additionally carry a "Log workout" dumbbell that
+// opens the set logger instead of a bare check-in.
+function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
   const { habit, kind, slotKey, done, count, doneCount, dayDone, status } = occ
   const color = habit.color || '#34d399'
   const cadence = describeFrequency(occ.frequency, habit)
   const streak = occ.streak || 0
   const slotMeta = slotKey ? TIME_OF_DAY_SLOTS.find(s => s.key === slotKey) : null
   const label = slotMeta ? slotMeta.label : 'check'
+  const workout = kind !== 'resting' && isWorkoutHabit(habit)
+  const logged = workout && occ.loggedToday
 
   let progressChip = null
   if (kind === 'resting') progressChip = '· resting today'
@@ -186,6 +194,31 @@ function OccurrenceRow({ theme, occ, onToggle, onEdit }) {
         </View>
         {occ.weekCounts && occ.weekCounts.length === 7 && kind !== 'resting' ? (
           <WeekDots counts={occ.weekCounts} color={color} />
+        ) : null}
+        {workout && onLogWorkout ? (
+          <Pressable
+            onPress={onLogWorkout}
+            android_ripple={{ color: theme.ripple, borderless: true, radius: 22 }}
+            hitSlop={6}
+            accessibilityLabel={`Log workout for ${habit.title}`}
+            accessibilityRole="button"
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 12,
+              borderWidth: 1.5,
+              borderColor: logged ? color : theme.border,
+              backgroundColor: logged ? withAlpha(color, 0.18) : theme.bgSecondary,
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <Icon
+              name="dumbbell"
+              size={18}
+              color={logged ? color : theme.textSecondary}
+            />
+          </Pressable>
         ) : null}
         <Pressable
           onPress={onToggle}
@@ -240,6 +273,9 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
   const nowHour = new Date().getHours()
   const currentSlot = slotForHour(nowHour)
   const [showResting, setShowResting] = useState(false)
+  // The workout logger (v1.2.0): the occurrence whose session is being
+  // logged. null = closed.
+  const [workoutOcc, setWorkoutOcc] = useState(null)
   // A failed check-in write must never be silent: the tap visibly did
   // nothing before, with no hint that the data was never saved.
   const [snack, setSnack] = useState('')
@@ -284,6 +320,7 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
       const dayComps = (completionsByHabit[habit.id] || []).filter(c => c.date === today)
       const slotlessDone = dayComps.filter(c => !c.slot).length
       const dayDone = dayComps.length
+      const loggedToday = dayComps.some(c => hasWorkoutLog(c))
       const slotKeys = slots.filter(k => k)
       const anytimeCount = status.perDay - slotKeys.length
       for (const key of slotKeys) {
@@ -295,7 +332,8 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
           count: 1,
           dayDone,
           done: s.satisfied,
-          doneCount: s.done
+          doneCount: s.done,
+          loggedToday
         })
       }
       if (anytimeCount > 0) {
@@ -306,7 +344,8 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
           count: anytimeCount,
           done: slotlessDone >= anytimeCount,
           doneCount: slotlessDone,
-          dayDone
+          dayDone,
+          loggedToday
         })
       }
     }
@@ -330,6 +369,9 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
   }, [sections])
 
   const toggle = (occ) => {
+    // v1.2.0 haptic tick — instant confirmation the tap registered (the
+    // verified SAF write lands underneath ~1–2 s later).
+    checkInTick()
     store.mutate((d, now) =>
       toggleHabitCompletion(
         d,
@@ -432,6 +474,7 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
                   occ={occ}
                   onToggle={() => toggle(occ)}
                   onEdit={() => onEditHabit(occ.habit)}
+                  onLogWorkout={() => setWorkoutOcc(occ)}
                 />
               ))}
             </View>
@@ -467,6 +510,20 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
           empty-state below. The Snackbar is not floating UI — it only
           appears for a few seconds after a failed check-in write. */}
       <Snackbar theme={theme} message={snack} onDone={() => setSnack('')} />
+
+      {/* v1.2.0 — the workout set logger (opens from the dumbbell button) */}
+      {workoutOcc ? (
+        <WorkoutSheet
+          theme={theme}
+          visible
+          habit={workoutOcc.habit}
+          today={today}
+          data={data}
+          store={store}
+          occ={workoutOcc}
+          onClose={() => setWorkoutOcc(null)}
+        />
+      ) : null}
     </View>
   )
 }

@@ -87,11 +87,12 @@ beforeEach(() => {
 })
 
 describe('configureReminders', () => {
-  test('installs the foreground handler and the Android channel (idempotently)', async () => {
+  test('installs the foreground handler and the Android channels (idempotently)', async () => {
     await configureReminders()
     await configureReminders()
     expect(Notifications.__state.handlerSet).toBe(1)
-    expect(Notifications.__state.channelCalls).toEqual(['habit-reminders'])
+    // v1.2.0: the motivational-nudge channel joins the reminder channel.
+    expect(Notifications.__state.channelCalls).toEqual(['habit-reminders', 'habit-nudges'])
   })
 })
 
@@ -107,10 +108,36 @@ describe('syncReminders', () => {
     const first = Notifications.__state.scheduled.get('habit-reminder-h-1-2026-10-22')
     expect(first.content.channelId).toBe('habit-reminders')
     expect(first.content.title).toBe('🪥 Brush teeth')
-    expect(first.content.data).toEqual({ habitId: 'h-1', date: TODAY })
+    expect(first.content.data).toEqual({ habitId: 'h-1', date: TODAY, kind: 'reminder' })
     // SDK 57 trigger shape: { type: 'date', date }
     expect(first.trigger.type).toBe('date')
     expect(first.trigger.date.getTime()).toBeGreaterThan(NOW.getTime())
+  })
+
+  test('schedules nudge entries on the nudge channel with their own id prefix (v1.2.0)', async () => {
+    const data = makeData({
+      habits: [{
+        id: 'h-1',
+        title: 'Push workout',
+        icon: '🤸',
+        frequencyId: 'f-daily',
+        archived: false,
+        reminder: { enabled: true, time: '23:50' },
+        nudge: { enabled: true, delayMinutes: 30 }
+      }]
+    })
+    const res = await syncReminders(data, NOW)
+    expect(res.ok).toBe(true)
+
+    const nudgeId = 'habit-nudge-h-1-2026-10-22'
+    expect(Notifications.__state.scheduled.has(nudgeId)).toBe(true)
+    const nudge = Notifications.__state.scheduled.get(nudgeId)
+    expect(nudge.content.channelId).toBe('habit-nudges')
+    expect(nudge.content.data).toEqual({ habitId: 'h-1', date: TODAY, kind: 'nudge' })
+    // due 23:50 + 30 min → fires 00:20 the NEXT day
+    expect(nudge.trigger.type).toBe('date')
+    expect(nudge.trigger.date.getHours()).toBe(0)
+    expect(nudge.trigger.date.getMinutes()).toBe(20)
   })
 
   test('cancels OUR stale reminders but never foreign notifications', async () => {
@@ -159,14 +186,22 @@ describe('syncReminders', () => {
 })
 
 describe('sendTestReminder', () => {
-  test('fires a short-delay notification when permitted', async () => {
+  test('fires a short-delay reminder AND a sample nudge when permitted (v1.2.0)', async () => {
     const res = await sendTestReminder()
     expect(res).toEqual({ ok: true, permitted: true })
-    expect(Notifications.scheduleNotificationAsync).toHaveBeenCalledTimes(1)
-    const call = Notifications.scheduleNotificationAsync.mock.calls[0][0]
-    expect(call.trigger.type).toBe('timeInterval')
-    expect(call.trigger.seconds).toBe(5)
-    expect(call.identifier.startsWith('habit-reminder-test-')).toBe(true)
+    // v1.2.0: the test now books TWO notifications — the reminder sample
+    // (5 s) and the motivational-nudge sample (9 s).
+    expect(Notifications.scheduleNotificationAsync).toHaveBeenCalledTimes(2)
+    const reminder = Notifications.scheduleNotificationAsync.mock.calls[0][0]
+    expect(reminder.trigger.type).toBe('timeInterval')
+    expect(reminder.trigger.seconds).toBe(5)
+    expect(reminder.identifier.startsWith('habit-reminder-test-')).toBe(true)
+    expect(reminder.content.channelId).toBe('habit-reminders')
+    const nudge = Notifications.scheduleNotificationAsync.mock.calls[1][0]
+    expect(nudge.trigger.type).toBe('timeInterval')
+    expect(nudge.trigger.seconds).toBe(9)
+    expect(nudge.identifier.startsWith('habit-nudge-test-')).toBe(true)
+    expect(nudge.content.channelId).toBe('habit-nudges')
   })
 
   test('refuses politely when permission is denied', async () => {

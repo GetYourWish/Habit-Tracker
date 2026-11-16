@@ -12,16 +12,27 @@
 
 import React, { useMemo, useState } from 'react'
 import { View, Text, TextInput, Modal, ScrollView, Pressable, Switch } from 'react-native'
+import { MaterialCommunityIcons as Icon } from '@expo/vector-icons'
 import {
   TIME_OF_DAY_SLOTS,
   systemFrequencies,
   describeFrequency,
   resolveTimesOfDay,
-  generateId
+  generateId,
+  WORKOUT_TEMPLATES,
+  workoutPackOf,
+  MAX_EXERCISES
 } from '@habit-tracker/core'
 import { createHabit, updateHabit } from '../actions.js'
 import { requestReminderPermission } from '../notifications/reminders.js'
-import { resolveReminderTime, parseTime, formatTime } from '../notifications/plan.js'
+import {
+  resolveReminderTime,
+  parseTime,
+  formatTime,
+  resolveNudgeDelay,
+  NUDGE_DELAY_OPTIONS,
+  NUDGE_MAX_MESSAGE_LEN
+} from '../notifications/plan.js'
 import { EMOJI_CATEGORIES, ALL_EMOJIS, searchEmojis } from './emojiCatalog.js'
 import { RADIUS, SPACING, TYPE } from '../theme.js'
 import { TextButton, FilledButton, TimeField } from './ui.js'
@@ -276,6 +287,23 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
   // user was enabling reminders — surfaced as an inline hint.
   const [reminderBlocked, setReminderBlocked] = useState(false)
 
+  // --- v1.2.0 workout pack (the "pack habit": the exercise list a workout
+  // habit is supposed to include) + motivational nudge state ---
+  const initialPack = workoutPackOf(initial)
+  const [workoutOn, setWorkoutOn] = useState(Boolean(initialPack))
+  const [packExercises, setPackExercises] = useState(
+    () => (initialPack ? initialPack.exercises.slice() : [])
+  )
+  const [nudgeOn, setNudgeOn] = useState(Boolean(initial.nudge && initial.nudge.enabled))
+  const [nudgeDelay, setNudgeDelay] = useState(() => {
+    const own = Number(initial.nudge && initial.nudge.delayMinutes)
+    if (Number.isFinite(own) && own >= 1) return Math.min(240, Math.max(5, Math.round(own)))
+    return resolveNudgeDelay({}, data) // the global default (30 unless changed in Settings)
+  })
+  const [nudgeText, setNudgeText] = useState(
+    initial.nudge && typeof initial.nudge.message === 'string' ? initial.nudge.message : ''
+  )
+
   // reset local state whenever a different habit opens
   const [openId, setOpenId] = useState(isEdit ? initial.id : '__new__')
   const currentId = isEdit ? (habit && habit.id) : '__new__'
@@ -304,6 +332,18 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
       return formatTime(t.h, t.m)
     })
     setReminderBlocked(false)
+    setWorkoutOn(Boolean(workoutPackOf(initial)))
+    setPackExercises(() => {
+      const p = workoutPackOf(initial)
+      return p ? p.exercises.slice() : []
+    })
+    setNudgeOn(Boolean(initial.nudge && initial.nudge.enabled))
+    setNudgeDelay(() => {
+      const own = Number(initial.nudge && initial.nudge.delayMinutes)
+      if (Number.isFinite(own) && own >= 1) return Math.min(240, Math.max(5, Math.round(own)))
+      return resolveNudgeDelay({}, data)
+    })
+    setNudgeText(initial.nudge && typeof initial.nudge.message === 'string' ? initial.nudge.message : '')
   }
 
   const frequency = freqById[frequencyId] || null
@@ -338,6 +378,47 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
     setSlots(prev => prev.map((s, idx) => (idx === i ? key : s)))
   }
 
+  // --- v1.2.0 template / pack handlers ------------------------------------
+  // Apply a workout template (create mode): pre-fill everything. Templates
+  // are plain data — nothing about the created habit is special-cased.
+  const applyTemplate = t => {
+    setTitle(t.title)
+    setIcon(t.icon)
+    setWorkoutOn(true)
+    setPackExercises(t.exercises.slice())
+    const freq = frequencies.find(f => f.key === t.frequencyKey)
+    if (freq) {
+      setFrequencyId(freq.id)
+      const fPerDay = Math.max(1, Number(freq.timesPerDay) || 1)
+      setPerDay(fPerDay)
+      setSlots([t.slot || null])
+    }
+    setEmojiOpen(false)
+  }
+
+  const setPackExercise = (i, value) => {
+    setPackExercises(prev => prev.map((e, ei) => (ei === i ? value.slice(0, 60) : e)))
+  }
+  const removePackExercise = i => {
+    setPackExercises(prev => prev.filter((_, ei) => ei !== i))
+  }
+  const addPackExercise = () => {
+    setPackExercises(prev => (prev.length >= MAX_EXERCISES ? prev : [...prev, '']))
+  }
+  const cleanPackExercises = () => {
+    const seen = new Set()
+    const out = []
+    for (const name of packExercises) {
+      const clean = String(name || '').trim()
+      if (!clean) continue
+      const key = clean.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(clean)
+    }
+    return out
+  }
+
   const handleSave = () => {
     if (!canSave) return
     let timesOfDay = null
@@ -366,6 +447,22 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
     // Per-habit reminder preference (kept even when OFF so toggling back
     // on later retains the chosen time).
     fields.reminder = { enabled: reminderOn, time: reminderTime }
+    // v1.2.0 workout pack: null CLEARS it (updateHabit deletes the key;
+    // createHabit omits it) — a habit without exercises is not a workout
+    // habit.
+    const packList = cleanPackExercises()
+    fields.workout = workoutOn && packList.length ? { exercises: packList } : null
+    // v1.2.0 motivational nudge. Written when enabled OR when the habit
+    // already carried one (disabling keeps the chosen delay + message for
+    // a later re-enable, mirroring the reminder semantics).
+    if (nudgeOn || (initial.nudge && typeof initial.nudge === 'object')) {
+      const nudge = { enabled: nudgeOn, delayMinutes: nudgeDelay }
+      const msg = nudgeText.trim().slice(0, NUDGE_MAX_MESSAGE_LEN)
+      if (msg) nudge.message = msg
+      fields.nudge = nudge
+    } else {
+      fields.nudge = null
+    }
 
     store.mutate((d, now) => {
       let next = isEdit
@@ -436,6 +533,53 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
                 onPick={e => { setIcon(e); setEmojiOpen(false) }}
                 onChange={setIcon}
               />
+            ) : null}
+
+            {/* --- v1.2.0 workout templates (create mode only) --- */}
+            {!isEdit ? (
+              <View>
+                <Label theme={theme}>Start from a template</Label>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: SPACING.sm }}
+                  contentContainerStyle={{ gap: SPACING.sm, paddingRight: SPACING.lg }}
+                >
+                  {WORKOUT_TEMPLATES.map(t => (
+                    <Pressable
+                      key={t.key}
+                      onPress={() => applyTemplate(t)}
+                      android_ripple={{ color: theme.ripple }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        borderWidth: 1.5,
+                        borderColor: theme.border,
+                        backgroundColor: theme.bgSecondary,
+                        borderRadius: 14,
+                        paddingHorizontal: 12,
+                        paddingVertical: 9
+                      }}
+                      accessibilityLabel={`Template ${t.label}`}
+                      accessibilityRole="button"
+                    >
+                      <Text style={{ fontSize: 16 }}>{t.icon}</Text>
+                      <View>
+                        <Text style={{ color: theme.textPrimary, fontWeight: '700', fontSize: 12.5 }}>
+                          {t.label}
+                        </Text>
+                        <Text style={{ color: theme.textMuted, ...TYPE.caption }}>
+                          {t.exercises.length} exercises
+                        </Text>
+                      </View>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+                <Text style={{ color: theme.textMuted, ...TYPE.caption }}>
+                  Templates pre-fill a workout habit with its exercise pack — everything stays editable below.
+                </Text>
+              </View>
             ) : null}
 
             <Label theme={theme}>Name</Label>
@@ -623,6 +767,95 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
               </Text>
             </View>
 
+            {/* --- v1.2.0 workout pack (the "pack habit") --- */}
+            <Label theme={theme}>Workout</Label>
+            <View
+              style={{
+                borderWidth: 1.5,
+                borderColor: theme.border,
+                borderRadius: 14,
+                padding: SPACING.md,
+                backgroundColor: theme.bgSecondary
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.md }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.textPrimary, fontSize: 14.5, fontWeight: '700' }}>
+                    Track exercises &amp; sets
+                  </Text>
+                  <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 2 }}>
+                    A "Log workout" button appears on Today — with your last session pre-filled.
+                  </Text>
+                </View>
+                <Switch
+                  value={workoutOn}
+                  onValueChange={setWorkoutOn}
+                  trackColor={{ true: theme.flowState, false: theme.rowFillSelected }}
+                  thumbColor="#ffffff"
+                  accessibilityLabel="Track exercises and sets"
+                />
+              </View>
+              {workoutOn ? (
+                <View style={{ marginTop: SPACING.md }}>
+                  <Text style={{ color: theme.textSecondary, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>
+                    Exercises in this pack
+                  </Text>
+                  {packExercises.map((name, i) => (
+                    <View key={`pack-${i}`} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: 6 }}>
+                      <TextInput
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: theme.border,
+                          borderRadius: 10,
+                          paddingHorizontal: SPACING.md,
+                          paddingVertical: 7,
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: '600',
+                          backgroundColor: theme.bgPrimary
+                        }}
+                        value={name}
+                        onChangeText={t => setPackExercise(i, t)}
+                        placeholder={`Exercise ${i + 1} (e.g. Pull-ups)`}
+                        placeholderTextColor={theme.textMuted}
+                        accessibilityLabel={`Pack exercise ${i + 1}`}
+                      />
+                      <Pressable
+                        onPress={() => removePackExercise(i)}
+                        hitSlop={8}
+                        accessibilityLabel={`Remove exercise ${name || i + 1}`}
+                        accessibilityRole="button"
+                      >
+                        <Icon name="close-circle-outline" size={21} color={theme.danger} />
+                      </Pressable>
+                    </View>
+                  ))}
+                  <Pressable
+                    onPress={addPackExercise}
+                    accessibilityLabel="Add exercise to pack"
+                    accessibilityRole="button"
+                    style={{
+                      alignSelf: 'flex-start',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      paddingVertical: 5,
+                      paddingHorizontal: 9,
+                      borderRadius: 9,
+                      backgroundColor: theme.rowFillSelected
+                    }}
+                  >
+                    <Icon name="plus" size={16} color={theme.flowState} />
+                    <Text style={{ color: theme.flowState, fontSize: 12.5, fontWeight: '700' }}>Add exercise</Text>
+                  </Pressable>
+                  <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 8 }}>
+                    Weight is optional per set — calisthenics sets stay bodyweight; add load only when you use it (dip belt, vest, barbell).
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
             {/* --- per-habit reminder (2026-10-22 notification system) --- */}
             <Label theme={theme}>Reminder</Label>
             <View
@@ -679,6 +912,95 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
                 <Text style={{ color: theme.danger, ...TYPE.caption, marginTop: SPACING.sm }}>
                   Android is blocking notifications for Habit Tracker — allow them in the phone's notification settings to get reminders.
                 </Text>
+              ) : null}
+            </View>
+
+            {/* --- v1.2.0 motivational nudge (the AFTER-the-due-time message) --- */}
+            <Label theme={theme}>Motivational nudge</Label>
+            <View
+              style={{
+                borderWidth: 1.5,
+                borderColor: theme.border,
+                borderRadius: 14,
+                padding: SPACING.md,
+                backgroundColor: theme.bgSecondary
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.md }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.textPrimary, fontSize: 14.5, fontWeight: '700' }}>
+                    Nudge me if it's still unchecked
+                  </Text>
+                  <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 2 }}>
+                    A motivational message a while after the habit's due time — cancelled the moment you check it off.
+                  </Text>
+                </View>
+                <Switch
+                  value={nudgeOn}
+                  onValueChange={async value => {
+                    setNudgeOn(value)
+                    if (value) {
+                      const granted = await requestReminderPermission()
+                      setReminderBlocked(!granted)
+                    } else {
+                      setReminderBlocked(false)
+                    }
+                  }}
+                  trackColor={{ true: theme.flowState, false: theme.rowFillSelected }}
+                  thumbColor="#ffffff"
+                  accessibilityLabel="Nudge me if it's still unchecked"
+                />
+              </View>
+              {nudgeOn ? (
+                <View style={{ marginTop: SPACING.md }}>
+                  <Text style={{ color: theme.textSecondary, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>
+                    How long after the due time?
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {NUDGE_DELAY_OPTIONS.map(d => {
+                      const selected = nudgeDelay === d
+                      return (
+                        <Pressable
+                          key={d}
+                          onPress={() => setNudgeDelay(d)}
+                          style={chipStyle(theme, selected)}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected }}
+                          accessibilityLabel={`Nudge after ${d} minutes`}
+                        >
+                          <Text style={{ color: selected ? '#ffffff' : theme.textPrimary, fontWeight: '700', fontSize: 13 }}>
+                            +{d < 60 ? ` ${d} min` : ` ${d / 60} h`}
+                          </Text>
+                        </Pressable>
+                      )
+                    })}
+                  </View>
+                  <Text style={{ color: theme.textSecondary, fontSize: 12.5, fontWeight: '800', marginTop: SPACING.md, marginBottom: 6 }}>
+                    Your message
+                  </Text>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      borderRadius: 10,
+                      paddingHorizontal: SPACING.md,
+                      paddingVertical: 9,
+                      color: theme.textPrimary,
+                      fontSize: 14,
+                      backgroundColor: theme.bgPrimary
+                    }}
+                    value={nudgeText}
+                    onChangeText={setNudgeText}
+                    placeholder="Leave empty for a built-in motivational message"
+                    placeholderTextColor={theme.textMuted}
+                    maxLength={NUDGE_MAX_MESSAGE_LEN}
+                    multiline
+                    accessibilityLabel="Custom nudge message"
+                  />
+                  <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 8 }}>
+                    Fires only on due days, only while the habit is still unchecked — works with or without the reminder above, and never uses the internet.
+                  </Text>
+                </View>
               ) : null}
             </View>
 

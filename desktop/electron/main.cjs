@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs').promises;
 const fsSync = require('fs');
@@ -699,6 +699,26 @@ ipcMain.handle('set-icon-theme', async (event, iconTheme) => {
     mainWindow.setIcon(getAppIconPath(iconTheme));
   }
   return { success: true };
+});
+
+// IPC: show a LOCAL desktop notification (v1.2.0 reminder/nudge parity).
+// Electron's Notification is an OS toast — it never touches the network
+// (the app is structurally offline: netlock cancels every non-file request
+// and Chromium's background networking is disabled at startup). The
+// renderer decides WHAT and WHEN (see src/notifications.js — it plans with
+// the same @habit-tracker/core rules the Android app schedules with);
+// this handler is just the OS display surface.
+ipcMain.handle('show-notification', async (event, { title, body } = {}) => {
+  try {
+    if (!Notification.isSupported()) return { ok: false, reason: 'unsupported' };
+    const cleanTitle = String(title || 'Habit Tracker').slice(0, 120);
+    const cleanBody = String(body || '').slice(0, 200);
+    const toast = new Notification({ title: cleanTitle, body: cleanBody });
+    toast.show();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: 'failed' };
+  }
 });
 
 // IPC: reload the window with a new icon (called after user picks a different icon)

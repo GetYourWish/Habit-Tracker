@@ -107,6 +107,9 @@
  *   android.permission.RECEIVE_BOOT_COMPLETED (reschedule alarms after reboot)
  *   android.permission.USE_EXACT_ALARM      (fire reminders on time)
  *   android.permission.SCHEDULE_EXACT_ALARM (same, user-grantable variant)
+ *   android.permission.VIBRATE              (v1.2.0: the in-app check-in
+ *     haptic tick — React Native's Vibration module. Normal install-time
+ *     permission, no capability beyond vibrating the phone.)
  *   <pkg>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION — androidx-injected at
  *     BUILD time by the manifest merger itself (not present in any source
  *     manifest, so it cannot be removed). Signature-level self-marker for
@@ -187,11 +190,12 @@ const BADGE_PERMISSIONS = [
 
 // Unused template baggage (storage permissions are not needed: all data
 // lives in app-private storage / SAF documents; SYSTEM_ALERT_WINDOW was
-// the debug dev-overlay; VIBRATE is not needed — notification vibration
-// goes through the NotificationChannel, which the system enforces).
+// the debug dev-overlay). VIBRATE was in this list until v1.2.0 — it is
+// now KEPT (see PERMISSIONS_TO_DECLARE) for the in-app check-in haptic
+// tick; notification vibration itself still goes through the
+// NotificationChannel, which the system enforces without any permission.
 const LEGACY_TEMPLATE_PERMISSIONS = [
   'android.permission.SYSTEM_ALERT_WINDOW',
-  'android.permission.VIBRATE',
   'android.permission.READ_EXTERNAL_STORAGE',
   'android.permission.WRITE_EXTERNAL_STORAGE'
 ];
@@ -210,9 +214,15 @@ const PERMISSIONS_TO_REMOVE = [
 // Exact-alarm permissions DECLARED in the main manifest for the local
 // reminder system (moved here from the old release-only overlay so debug
 // installs get on-time reminders too). Android 12+; harmless below.
+// v1.2.0: VIBRATE joins them — the in-app haptic tick on check-ins uses
+// React Native's built-in Vibration module (the Vibrator service), which
+// needs the normal-level VIBRATE permission. It is install-time granted,
+// touches no network, and has no privacy surface; the template's own
+// declaration is kept in place (no remove marker is emitted for it).
 const PERMISSIONS_TO_DECLARE = [
   'android.permission.USE_EXACT_ALARM',
-  'android.permission.SCHEDULE_EXACT_ALARM'
+  'android.permission.SCHEDULE_EXACT_ALARM',
+  'android.permission.VIBRATE'
 ];
 
 // ---------------------------------------------------------------------------
@@ -317,6 +327,20 @@ function stripMetaData(contents, name) {
 }
 
 /**
+ * Delete a stale tools:node="remove" MARKER for a permission (v1.2.0).
+ * VIBRATE used to be blocked; manifests serialized by the older plugin
+ * still carry its remove marker, and a remove marker + a fresh declaration
+ * for the same permission CANCEL OUT at merge time. This drops the marker
+ * line only (any attribute order), never a plain declaration.
+ */
+function stripRemoveMarker(contents, permission) {
+  const escaped = permission.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const nameThenMarker = new RegExp('[ \\t]*<uses-permission[^>]*android:name="' + escaped + '"[^>]*tools:node="remove"[^>]*/>[ \\t]*(?:\\r?\\n)?');
+  const markerThenName = new RegExp('[ \\t]*<uses-permission[^>]*tools:node="remove"[^>]*android:name="' + escaped + '"[^>]*/>[ \\t]*(?:\\r?\\n)?');
+  return contents.replace(nameThenMarker, '').replace(markerThenName, '');
+}
+
+/**
  * Remove every <queries>…</queries> block that asks for visibility of
  * https browsers. The RAW template block contains a comment line and
  * space-padded self-closing tags, so this must be tolerant: match whole
@@ -392,6 +416,13 @@ function patchMainManifest(contents) {
   // 1. delete every direct permission declaration (no-op if absent)
   for (const p of PERMISSIONS_TO_REMOVE) {
     out = stripPermissionLines(out, p);
+  }
+
+  // 1b. v1.2.0: drop stale remove markers for permissions we now DECLARE
+  //     (VIBRATE — blocked before the haptic tick). A marker plus a
+  //     declaration would cancel out at manifest-merge time.
+  for (const p of PERMISSIONS_TO_DECLARE) {
+    out = stripRemoveMarker(out, p);
   }
 
   // 2. insert every MISSING permission marker / exact-alarm declaration
