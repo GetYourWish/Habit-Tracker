@@ -19,9 +19,13 @@ import {
   describeFrequency,
   resolveTimesOfDay,
   generateId,
+  habitWeekdays,
+  weekdaysPinnable,
+  readingConfigOf,
   WORKOUT_TEMPLATES,
   workoutPackOf,
-  MAX_EXERCISES
+  MAX_EXERCISES,
+  MAX_BOOK_TITLE_LEN
 } from '@habit-tracker/core'
 import { createHabit, updateHabit } from '../actions.js'
 import { requestReminderPermission } from '../notifications/reminders.js'
@@ -31,7 +35,9 @@ import {
   formatTime,
   resolveNudgeDelay,
   NUDGE_DELAY_OPTIONS,
-  NUDGE_MAX_MESSAGE_LEN
+  NUDGE_MAX_MESSAGE_LEN,
+  NUDGE_MAX_MESSAGES,
+  REMINDER_MAX_MESSAGE_LEN
 } from '../notifications/plan.js'
 import { EMOJI_CATEGORIES, ALL_EMOJIS, searchEmojis } from './emojiCatalog.js'
 import { RADIUS, SPACING, TYPE } from '../theme.js'
@@ -254,6 +260,11 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
   const [categoryId, setCategoryId] = useState(initial.categoryId || '')
   const [frequencyId, setFrequencyId] = useState(initialFreq ? initialFreq.id : '')
   const [perDay, setPerDay] = useState(initialPerDay)
+  // v1.4.0 (2026-12-08): description + the per-habit weekday pin.
+  const [description, setDescription] = useState(
+    typeof initial.description === 'string' ? initial.description : ''
+  )
+  const [weekdays, setWeekdays] = useState(() => habitWeekdays(initial))
   const [slots, setSlots] = useState(() => {
     if (initialSlots.length) {
       const out = initialSlots.slice(0, initialPerDay)
@@ -300,8 +311,30 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
     if (Number.isFinite(own) && own >= 1) return Math.min(240, Math.max(5, Math.round(own)))
     return resolveNudgeDelay({}, data) // the global default (30 unless changed in Settings)
   })
-  const [nudgeText, setNudgeText] = useState(
-    initial.nudge && typeof initial.nudge.message === 'string' ? initial.nudge.message : ''
+  // v1.4.0: the message POOL — one per line, a different one picked each day
+  // (request 2026-12-08). Seeds from habit.nudge.messages, falling back to
+  // the legacy single habit.nudge.message.
+  const [nudgeText, setNudgeText] = useState(() => {
+    const n = initial.nudge
+    if (!n || typeof n !== 'object') return ''
+    if (Array.isArray(n.messages) && n.messages.length) {
+      return n.messages.filter(m => typeof m === 'string' && m.trim()).join('\n')
+    }
+    return typeof n.message === 'string' ? n.message : ''
+  })
+
+  // v1.4.0: the habit's own reminder body (overrides the global default
+  // from Settings — request 2026-12-08).
+  const [reminderMessage, setReminderMessage] = useState(
+    initial.reminder && typeof initial.reminder.message === 'string' ? initial.reminder.message : ''
+  )
+
+  // --- v1.4.0: reading habit (book title + pages slider) state ---
+  const initialReading = readingConfigOf(initial)
+  const [readingOn, setReadingOn] = useState(Boolean(initialReading))
+  const [bookTitle, setBookTitle] = useState(initialReading ? initialReading.bookTitle : '')
+  const [dailyPages, setDailyPages] = useState(
+    initialReading && initialReading.dailyPages ? String(initialReading.dailyPages) : '20'
   )
 
   // reset local state whenever a different habit opens
@@ -315,6 +348,8 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
     setCategoryId(initial.categoryId || '')
     setFrequencyId(initialFreq ? initialFreq.id : '')
     setPerDay(initialPerDay)
+    setDescription(typeof initial.description === 'string' ? initial.description : '')
+    setWeekdays(habitWeekdays(initial))
     setSlots(initialSlots.length
       ? (() => {
           const out = initialSlots.slice(0, initialPerDay)
@@ -343,7 +378,23 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
       if (Number.isFinite(own) && own >= 1) return Math.min(240, Math.max(5, Math.round(own)))
       return resolveNudgeDelay({}, data)
     })
-    setNudgeText(initial.nudge && typeof initial.nudge.message === 'string' ? initial.nudge.message : '')
+    setNudgeText(() => {
+      const n = initial.nudge
+      if (!n || typeof n !== 'object') return ''
+      if (Array.isArray(n.messages) && n.messages.length) {
+        return n.messages.filter(m => typeof m === 'string' && m.trim()).join('\n')
+      }
+      return typeof n.message === 'string' ? n.message : ''
+    })
+    setReadingOn(Boolean(readingConfigOf(initial)))
+    setBookTitle(() => {
+      const cfg = readingConfigOf(initial)
+      return cfg ? cfg.bookTitle : ''
+    })
+    setDailyPages(() => {
+      const cfg = readingConfigOf(initial)
+      return cfg && cfg.dailyPages ? String(cfg.dailyPages) : '20'
+    })
   }
 
   const frequency = freqById[frequencyId] || null
@@ -376,6 +427,16 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
 
   const setSlotAt = (i, key) => {
     setSlots(prev => prev.map((s, idx) => (idx === i ? key : s)))
+  }
+
+  // v1.4.0: weekday pin toggling; a full week = no pin (the cadence as-is).
+  const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const toggleWeekday = d => {
+    setWeekdays(prev => {
+      const cur = prev || []
+      const next = cur.includes(d) ? cur.filter(x => x !== d) : [...cur, d].sort((a, b) => a - b)
+      return next.length >= 7 || next.length === 0 ? null : next
+    })
   }
 
   // --- v1.2.0 template / pack handlers ------------------------------------
@@ -435,6 +496,10 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
       color,
       categoryId: categoryId || null,
       frequencyId: frequency.id,
+      // v1.4.0: description (null clears it — updateHabit deletes the key)
+      // and the per-habit weekday pin (null = follow the cadence as-is).
+      description: description.trim().slice(0, 280) || null,
+      weekdays: weekdays && weekdays.length ? weekdays.slice() : null,
       // Preserve the archived state on edit: saving an edit to an ARCHIVED
       // habit used to silently resurrect it onto the Today screen (the
       // editor writes archived:false unconditionally). Restoring is the
@@ -447,6 +512,9 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
     // Per-habit reminder preference (kept even when OFF so toggling back
     // on later retains the chosen time).
     fields.reminder = { enabled: reminderOn, time: reminderTime }
+    // v1.4.0: the habit's own reminder body (empty = the global default).
+    const rMsg = reminderMessage.trim().slice(0, REMINDER_MAX_MESSAGE_LEN)
+    if (rMsg) fields.reminder.message = rMsg
     // v1.2.0 workout pack: null CLEARS it (updateHabit deletes the key;
     // createHabit omits it) — a habit without exercises is not a workout
     // habit.
@@ -457,11 +525,29 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
     // a later re-enable, mirroring the reminder semantics).
     if (nudgeOn || (initial.nudge && typeof initial.nudge === 'object')) {
       const nudge = { enabled: nudgeOn, delayMinutes: nudgeDelay }
-      const msg = nudgeText.trim().slice(0, NUDGE_MAX_MESSAGE_LEN)
-      if (msg) nudge.message = msg
+      // v1.4.0: the message POOL — one per line, picked per day.
+      const pool = nudgeText
+        .split('\n')
+        .map(s => s.trim().slice(0, NUDGE_MAX_MESSAGE_LEN))
+        .filter(Boolean)
+        .slice(0, NUDGE_MAX_MESSAGES)
+      if (pool.length) nudge.messages = pool
       fields.nudge = nudge
     } else {
       fields.nudge = null
+    }
+    // v1.4.0: reading habit config (book title + daily pages goal). null
+    // clears it (updateHabit deletes the key; createHabit omits it).
+    const book = bookTitle.trim().slice(0, MAX_BOOK_TITLE_LEN)
+    const rawPages = Math.floor(Number(dailyPages))
+    const pagesGoal = Number.isFinite(rawPages) && rawPages >= 1 ? Math.min(200, rawPages) : null
+    if (readingOn && (book || pagesGoal)) {
+      const reading = {}
+      if (book) reading.bookTitle = book
+      if (pagesGoal) reading.dailyPages = pagesGoal
+      fields.reading = reading
+    } else {
+      fields.reading = null
     }
 
     store.mutate((d, now) => {
@@ -602,6 +688,27 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
               autoFocus={!isEdit}
             />
 
+            {/* v1.4.0 — description (request 2026-12-08) */}
+            <Label theme={theme}>Description (optional)</Label>
+            <TextInput
+              style={{
+                borderWidth: 1.5,
+                borderColor: theme.border,
+                borderRadius: 12,
+                backgroundColor: theme.bgSecondary,
+                color: theme.textPrimary,
+                paddingHorizontal: SPACING.md,
+                paddingVertical: 9,
+                fontSize: 14
+              }}
+              value={description}
+              onChangeText={setDescription}
+              placeholder="e.g. 20 focused minutes before bed — no phone"
+              placeholderTextColor={theme.textMuted}
+              maxLength={280}
+              accessibilityLabel="Habit description"
+            />
+
             <Label theme={theme}>Color</Label>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm }}>
               {COLORS.map(c => (
@@ -679,6 +786,44 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
             <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 6 }}>
               Times-per-day is set below — any cadence can be once, twice or six times a day.
             </Text>
+
+            {/* v1.4.0 — the weekday picker (request 2026-12-08) */}
+            {weekdaysPinnable(frequency) ? (
+              <View>
+                <Label theme={theme}>Only on specific weekdays? (optional)</Label>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {WEEKDAY_NAMES.map((name, d) => {
+                    const picked = Boolean(weekdays && weekdays.includes(d))
+                    return (
+                      <Pressable
+                        key={d}
+                        onPress={() => toggleWeekday(d)}
+                        style={{
+                          borderWidth: 1.5,
+                          borderColor: picked ? theme.flowState : theme.border,
+                          backgroundColor: picked ? theme.rowFillSelected : theme.bgSecondary,
+                          borderRadius: 10,
+                          paddingHorizontal: 12,
+                          paddingVertical: 7
+                        }}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: picked }}
+                        accessibilityLabel={`${picked ? 'Remove' : 'Add'} ${name}`}
+                      >
+                        <Text style={{ color: theme.textPrimary, fontWeight: '700', fontSize: 12.5 }}>
+                          {name}
+                        </Text>
+                      </Pressable>
+                    )
+                  })}
+                </View>
+                <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 6 }}>
+                  {weekdays
+                    ? `Due only on ${weekdays.map(d => WEEKDAY_NAMES[d]).join(' · ')} — pick all seven (or none) to follow the cadence.`
+                    : 'Pick days to restrict this habit to them — great for “Mon · Wed · Fri” routines.'}
+                </Text>
+              </View>
+            ) : null}
 
             <Label theme={theme}>Times per day</Label>
             <View
@@ -765,6 +910,82 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
                   ? `Each pick gets its own check-in on the Today screen. Anytime occurrences sit in the Anytime section with a ×${perDay} progress.`
                   : 'Pick the part of the day this habit belongs to — or leave it as Anytime and check it off whenever it fits.'}
               </Text>
+            </View>
+
+            {/* --- v1.4.0 reading habit (book title + pages slider) --- */}
+            <Label theme={theme}>Reading</Label>
+            <View
+              style={{
+                borderWidth: 1.5,
+                borderColor: theme.border,
+                borderRadius: 14,
+                padding: SPACING.md,
+                backgroundColor: theme.bgSecondary
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.md }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.textPrimary, fontSize: 14.5, fontWeight: '700' }}>
+                    Track reading — pages slider &amp; book title
+                  </Text>
+                  <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 2 }}>
+                    A 📖 button appears on Today — drag the pages slider to check in.
+                  </Text>
+                </View>
+                <Switch
+                  value={readingOn}
+                  onValueChange={setReadingOn}
+                  trackColor={{ true: theme.flowState, false: theme.rowFillSelected }}
+                  thumbColor="#ffffff"
+                  accessibilityLabel="Track reading with a pages slider"
+                />
+              </View>
+              {readingOn ? (
+                <View style={{ marginTop: SPACING.md }}>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      borderRadius: 10,
+                      paddingHorizontal: SPACING.md,
+                      paddingVertical: 8,
+                      color: theme.textPrimary,
+                      fontSize: 14,
+                      fontWeight: '600',
+                      backgroundColor: theme.bgPrimary
+                    }}
+                    value={bookTitle}
+                    onChangeText={setBookTitle}
+                    placeholder="Book title (e.g. Deep Work — stored with every session, ready for reports)"
+                    placeholderTextColor={theme.textMuted}
+                    maxLength={MAX_BOOK_TITLE_LEN}
+                    accessibilityLabel="Book title"
+                  />
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginTop: SPACING.sm }}>
+                    <Text style={{ color: theme.textSecondary, fontSize: 12.5, fontWeight: '800' }}>
+                      Daily page goal
+                    </Text>
+                    <TextInput
+                      style={{
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        borderRadius: 10,
+                        width: 76,
+                        paddingHorizontal: SPACING.sm,
+                        paddingVertical: 6,
+                        color: theme.textPrimary,
+                        fontSize: 14,
+                        fontWeight: '700',
+                        backgroundColor: theme.bgPrimary
+                      }}
+                      value={dailyPages}
+                      onChangeText={t => setDailyPages(t.replace(/[^0-9]/g, '').slice(0, 3))}
+                      keyboardType="number-pad"
+                      accessibilityLabel="Daily pages goal"
+                    />
+                  </View>
+                </View>
+              ) : null}
             </View>
 
             {/* --- v1.2.0 workout pack (the "pack habit") --- */}
@@ -903,6 +1124,27 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
                     onChange={setReminderTime}
                     accessibilityLabel="Reminder time"
                   />
+                  <Text style={{ color: theme.textSecondary, fontSize: 12.5, fontWeight: '800', marginTop: SPACING.sm, marginBottom: 6 }}>
+                    Reminder message
+                  </Text>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                      borderRadius: 10,
+                      paddingHorizontal: SPACING.md,
+                      paddingVertical: 9,
+                      color: theme.textPrimary,
+                      fontSize: 14,
+                      backgroundColor: theme.bgPrimary
+                    }}
+                    value={reminderMessage}
+                    onChangeText={setReminderMessage}
+                    placeholder="Leave empty for the default from Settings"
+                    placeholderTextColor={theme.textMuted}
+                    maxLength={140}
+                    accessibilityLabel="Custom reminder message"
+                  />
                   <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 6 }}>
                     Fires only on days this habit is due. Already checked off today? Today's reminder is skipped.
                   </Text>
@@ -976,7 +1218,7 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
                     })}
                   </View>
                   <Text style={{ color: theme.textSecondary, fontSize: 12.5, fontWeight: '800', marginTop: SPACING.md, marginBottom: 6 }}>
-                    Your message
+                    Your messages — one per line, a different one shows each time
                   </Text>
                   <TextInput
                     style={{
@@ -987,18 +1229,20 @@ export function HabitSheet({ theme, visible, data, store, habit, onClose, onArch
                       paddingVertical: 9,
                       color: theme.textPrimary,
                       fontSize: 14,
-                      backgroundColor: theme.bgPrimary
+                      backgroundColor: theme.bgPrimary,
+                      height: 88,
+                      textAlignVertical: 'top'
                     }}
                     value={nudgeText}
                     onChangeText={setNudgeText}
-                    placeholder="Leave empty for a built-in motivational message"
+                    placeholder={'e.g. “One page counts.”\n“Future you is watching.”'}
                     placeholderTextColor={theme.textMuted}
-                    maxLength={NUDGE_MAX_MESSAGE_LEN}
+                    maxLength={NUDGE_MAX_MESSAGE_LEN * NUDGE_MAX_MESSAGES + NUDGE_MAX_MESSAGES}
                     multiline
-                    accessibilityLabel="Custom nudge message"
+                    accessibilityLabel="Custom nudge messages (one per line)"
                   />
                   <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 8 }}>
-                    Fires only on due days, only while the habit is still unchecked — works with or without the reminder above, and never uses the internet.
+                    Each line becomes a message in the pool — one of yours is picked each day. Fires only on due days, only while unchecked, and never uses the internet.
                   </Text>
                 </View>
               ) : null}

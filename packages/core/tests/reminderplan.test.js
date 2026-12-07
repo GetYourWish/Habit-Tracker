@@ -16,7 +16,9 @@ import {
   isValidTime,
   NUDGE_DEFAULT_DELAY_MINUTES,
   DEFAULT_SETTINGS_NOTIFICATIONS,
-  DEFAULT_NUDGE_MESSAGES
+  DEFAULT_NUDGE_MESSAGES,
+  DEFAULT_REMINDER_MESSAGE,
+  reminderContent
 } from '../index.js'
 
 const daily = { id: 'f-daily', key: 'daily', kind: 'daily', timesPerPeriod: 1, graceDays: 0 }
@@ -43,16 +45,17 @@ describe('notificationSettings defaults', () => {
       enabled: true,
       defaultTime: '09:00',
       nudgeEnabled: true,
-      nudgeDelayMinutes: NUDGE_DEFAULT_DELAY_MINUTES
+      nudgeDelayMinutes: NUDGE_DEFAULT_DELAY_MINUTES,
+      reminderMessage: DEFAULT_REMINDER_MESSAGE
     })
     expect(NUDGE_DEFAULT_DELAY_MINUTES).toBe(30)
   })
 
   it('keeps explicit values and clamps the nudge delay', () => {
     const s = notificationSettings(baseData({
-      settings: { notifications: { enabled: false, defaultTime: '18:30', nudgeDelayMinutes: 45 } }
+      settings: { notifications: { enabled: false, defaultTime: '18:30', nudgeDelayMinutes: 45, reminderMessage: 'Go now!' } }
     }))
-    expect(s).toEqual({ enabled: false, defaultTime: '18:30', nudgeEnabled: true, nudgeDelayMinutes: 45 })
+    expect(s).toEqual({ enabled: false, defaultTime: '18:30', nudgeEnabled: true, nudgeDelayMinutes: 45, reminderMessage: 'Go now!' })
     const clamped = notificationSettings(baseData({
       settings: { notifications: { nudgeDelayMinutes: 9999 } }
     }))
@@ -243,5 +246,120 @@ describe('computeReminderPlan — motivational nudges (the new behavior)', () =>
       ]
     })
     expect(computeReminderPlan(data, { now: NOW, today: TODAY })).toEqual([])
+  })
+})
+
+// --- 2026-12-08 additions ---------------------------------------------------
+
+describe('reminder message customization (request 2026-12-08)', () => {
+  it('reminderContent uses the built-in default body', () => {
+    expect(reminderContent({ title: 'Read' }).body).toBe('Reminder: it’s time to check it off.')
+  })
+
+  it('the per-habit message wins over the global setting', () => {
+    const habit = { title: 'Read', reminder: { message: 'Chapter time!' } }
+    const data = baseData({
+      settings: { notifications: { reminderMessage: 'Global text' } }
+    })
+    expect(reminderContent(habit, data).body).toBe('Chapter time!')
+  })
+
+  it('the global default message applies to habits without their own', () => {
+    const data = baseData({
+      settings: { notifications: { reminderMessage: 'Global text' } }
+    })
+    expect(reminderContent({ title: 'Read' }, data).body).toBe('Global text')
+    // also accepts the already-resolved settings object
+    expect(reminderContent({ title: 'Read' }, { reminderMessage: 'Resolved' }).body).toBe('Resolved')
+  })
+
+  it('plans reminders carrying the customized body', () => {
+    const data = baseData({
+      settings: { notifications: { reminderMessage: 'Time to move!' } },
+      habits: [{ id: 'h1', title: 'Workout', reminder: { enabled: true, time: '17:00' } }]
+    })
+    const plan = computeReminderPlan(data, { now: NOW, today: TODAY, windowDays: 1 })
+    const reminder = plan.find(p => p.kind === 'reminder')
+    expect(reminder.body).toBe('Time to move!')
+    const data2 = baseData({
+      habits: [{ id: 'h1', title: 'Workout', reminder: { enabled: true, time: '17:00', message: 'Go lift!' } }]
+    })
+    const plan2 = computeReminderPlan(data2, { now: NOW, today: TODAY, windowDays: 1 })
+    expect(plan2.find(p => p.kind === 'reminder').body).toBe('Go lift!')
+  })
+})
+
+describe('nudge message pool (request 2026-12-08)', () => {
+  it('picks from the habit pool, varying across days but stable within a day', () => {
+    const habit = { id: 'h1', nudge: { messages: ['Alpha', 'Beta', 'Gamma'] } }
+    const picks = new Set()
+    for (let d = 1; d <= 12; d++) {
+      const date = `2026-11-${String(d).padStart(2, '0')}`
+      const a = nudgeMessage(habit, date)
+      const b = nudgeMessage(habit, date)
+      expect(a).toBe(b) // stable within the day (re-syncs never reword)
+      picks.add(a)
+    }
+    expect(picks.size).toBeGreaterThan(1) // but varies day to day
+    for (const p of picks) expect(['Alpha', 'Beta', 'Gamma']).toContain(p)
+  })
+
+  it('the pool wins over the legacy single message; the single message still works', () => {
+    expect(nudgeMessage({ id: 'h', nudge: { messages: ['Pool wins'], message: 'Legacy' } }, TODAY)).toBe('Pool wins')
+    expect(nudgeMessage({ id: 'h', nudge: { message: 'Legacy' } }, TODAY)).toBe('Legacy')
+  })
+
+  it('falls back to the built-in messages when the pool is empty', () => {
+    expect(nudgeMessage({ id: 'h', nudge: { messages: ['   ', ''] } }, TODAY))
+      .toBe(defaultNudgeMessage('h', TODAY))
+  })
+
+  it('plans a nudge carrying a pool message', () => {
+    const data = baseData({
+      habits: [{ id: 'h1', title: 'Read', nudge: { enabled: true, messages: ['One', 'Two'] } }]
+    })
+    const plan = computeReminderPlan(data, { now: NOW, today: TODAY, windowDays: 1 })
+    const nudge = plan.find(p => p.kind === 'nudge')
+    expect(['One', 'Two']).toContain(nudge.body)
+  })
+})
+
+describe('day-end time in the plan (request 2026-12-08)', () => {
+  it('00:45 with a 02:00 day end still plans YESTERDAY as today', () => {
+    const data = baseData({
+      habits: [{ id: 'h1', title: 'Read', reminder: { enabled: true, time: '22:00' } }]
+    })
+    // Tuesday 2026-12-08, 00:45 local — Monday is still the current day.
+    const now = new Date(2026, 11, 8, 0, 45)
+    const plan = computeReminderPlan(data, { now, windowDays: 1 })
+    expect(plan.length).toBeGreaterThan(0)
+    // Monday's 22:00 reminder already passed — the plan never resurrects it.
+    expect(plan.map(p => p.date)).not.toContain('2026-12-07')
+    // The next planned reminder is Tuesday's 22:00 (still in the future).
+    expect(plan.map(p => p.date)).toContain('2026-12-08')
+  })
+
+  it('with the day still current, today’s own future reminder is planned', () => {
+    const data = baseData({
+      habits: [{ id: 'h1', title: 'Read', reminder: { enabled: true, time: '23:30' } }]
+    })
+    // Monday 2026-12-07, 22:00 — with the 02:00 end Monday is still today
+    // and its 23:30 reminder is still in the future.
+    const now = new Date(2026, 11, 7, 22, 0)
+    const plan = computeReminderPlan(data, { now, windowDays: 1 })
+    expect(plan.map(p => p.date)).toContain('2026-12-07')
+  })
+})
+
+describe('already-done habits never get offset (nudge/reminder) notifications', () => {
+  it('a satisfied habit plans NEITHER kind for today (locked regression)', () => {
+    const data = baseData({
+      habits: [{ id: 'h1', title: 'Read', reminder: { enabled: true, time: '17:00' }, nudge: { enabled: true, delayMinutes: 30 } }],
+      completions: [{ id: 'c1', habitId: 'h1', date: TODAY, note: '', createdAt: '2026-11-16T09:00:00.000Z' }]
+    })
+    const plan = computeReminderPlan(data, { now: NOW, today: TODAY, windowDays: 1 })
+    expect(plan.filter(p => p.date === TODAY)).toEqual([])
+    // future due days still plan normally
+    expect(plan.length).toBeGreaterThan(0)
   })
 })

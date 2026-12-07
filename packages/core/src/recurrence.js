@@ -37,6 +37,8 @@ const {
   countSlotDoneOnDate
 } = require('./times')
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/
+
 // ---------- date helpers (self-contained, UTC/ISO-based) ----------
 
 function parseYmd(s) {
@@ -137,10 +139,91 @@ function systemFrequencies() {
   ]
 }
 
+// ---------- per-habit weekday pinning (2026-12-08 request) --------------
+// A habit may pin SPECIFIC DAYS OF THE WEEK on top of its cadence:
+//   habit.weekdays = [0..6]  (0 = Sunday), non-empty, deduped, sorted
+// For cadences whose kind supports weekdays ('daily', 'weekdays', 'weekly',
+// 'every-n-weeks') the pin restricts the due days; a 'daily' habit pinned to
+// [1, 3, 5] behaves exactly like a Mon/Wed/Fri habit. Kinds that phase on
+// dates instead of weekdays (monthly, yearly, every-n) ignore the pin —
+// the editors hide the picker for them.
+function habitWeekdays(habit) {
+  if (!habit || !Array.isArray(habit.weekdays) || habit.weekdays.length === 0) return null
+  const clean = [...new Set(habit.weekdays
+    .map(Number)
+    .filter(d => Number.isInteger(d) && d >= 0 && d <= 6)
+  )].sort((a, b) => a - b)
+  return clean.length ? clean : null
+}
+
+const WEEKDAY_PINNABLE_KINDS = ['daily', 'weekdays', 'weekly', 'every-n-weeks']
+
+function weekdaysPinnable(frequency) {
+  return WEEKDAY_PINNABLE_KINDS.includes(frequency && frequency.kind)
+}
+
+// The frequency a habit EFFECTIVELY runs on: its catalogue entry with the
+// habit's weekday pin applied. Returns the ORIGINAL object when there is
+// no pin (identity — callers can pass the result along untouched). Every
+// consumer that has the habit (status, streak, reminder plan, chips) must
+// go through this so both apps agree on due-ness everywhere at once.
+function effectiveFrequency(habit, frequency) {
+  if (!frequency) return frequency
+  const days = habitWeekdays(habit)
+  if (!days || !weekdaysPinnable(frequency)) return frequency
+  const kind = (frequency.kind === 'daily' || frequency.kind === 'weekdays')
+    ? 'weekdays'
+    : frequency.kind
+  return { ...frequency, kind, weekdays: days }
+}
+
+// ---------- postponement (2026-12-08 request) -----------------------------
+// A habit may be POSTPONED for specific days:
+//   habit.postponedOn = ['YYYY-MM-DD', …] (sorted, unique, capped)
+// A postponed day is NOT a due day: it never breaks a streak, never counts
+// against the period goal, gets no reminder and no nudge — and shows as
+// "postponed" on the Today page (with an undo). Postponing is per-day
+// history, not a schedule edit: the cadence itself is untouched.
+const POSTPONED_MAX_DAYS = 366
+
+function isPostponedOn(habit, dateStr) {
+  if (!habit || !Array.isArray(habit.postponedOn)) return false
+  return habit.postponedOn.includes(dateStr)
+}
+
+// Sanitize a postponedOn list: valid 'YYYY-MM-DD' entries only, unique,
+// sorted ascending, capped (oldest dropped beyond the cap).
+function sanitizePostponedOn(list) {
+  if (!Array.isArray(list)) return []
+  const clean = [...new Set(list.filter(d => typeof d === 'string' && DATE_ONLY_RE.test(d)))]
+  clean.sort()
+  return clean.slice(Math.max(0, clean.length - POSTPONED_MAX_DAYS))
+}
+
+// Pure habit-level mutations shared by both apps (identical data for the
+// same user action — the zero-drift rule):
+function postponeOn(habit, dateStr) {
+  if (typeof dateStr !== 'string' || !DATE_ONLY_RE.test(dateStr)) return habit
+  return { ...habit, postponedOn: sanitizePostponedOn([...(habit.postponedOn || []), dateStr]) }
+}
+
+function unpostponeOn(habit, dateStr) {
+  if (!Array.isArray(habit.postponedOn)) return habit
+  const next = habit.postponedOn.filter(d => d !== dateStr)
+  return next.length ? { ...habit, postponedOn: sanitizePostponedOn(next) } : (() => {
+    const out = { ...habit }
+    delete out.postponedOn
+    return out
+  })()
+}
+
 // ---------- scheduling ----------
 
-// Is this habit SCHEDULED (due) on the given date?
-function isScheduledOn(frequency, dateStr, weekStartsOn = 1) {
+// Is this habit SCHEDULED (due) on the given date? (The weekStartsOn
+// parameter is accepted for signature parity with the other scheduling
+// helpers but unused here — every branch is purely weekday/month/day
+// math on the date itself.)
+function isScheduledOn(frequency, dateStr, _weekStartsOn = 1) {
   if (!frequency) return false
   switch (frequency.kind) {
     case 'daily':
@@ -266,26 +349,31 @@ function countDoneInPeriod(habit, frequency, completionsByHabit, dateStr, weekSt
 
 // ---------- status for one habit on one date ----------
 // { scheduled, done, goal, remaining, satisfied, notDueToday, periodLabel,
-//   perDay, slots }
-//   perDay  — effective times per day (habit override beats frequency)
-//   slots   — [{ key, done, satisfied }] one entry per declared time-of-day
-//             slot; [] when the habit has no slot preferences. A slot is
-//             satisfied when at least one completion that date carries it.
-//             Slotless ("anytime") completions still count toward `done`.
+//   perDay, slots, postponed }
+//   perDay     — effective times per day (habit override beats frequency)
+//   slots      — [{ key, done, satisfied }] one entry per declared time-of-day
+//                slot; [] when the habit has no slot preferences. A slot is
+//                satisfied when at least one completion that date carries it.
+//                Slotless ("anytime") completions still count toward `done`.
+//   postponed  — the habit was pushed off THIS date (not due, no streak hit)
+// The schedule honors BOTH per-habit overrides: the weekday pin
+// (effectiveFrequency) and the day's postponement.
 function evaluateHabitStatus(habit, frequency, completionsByHabit, dateStr, weekStartsOn = 1) {
-  const scheduled = isScheduledOn(frequency, dateStr, weekStartsOn)
+  const eff = effectiveFrequency(habit, frequency)
+  const postponed = isPostponedOn(habit, dateStr)
+  const scheduled = isScheduledOn(eff, dateStr, weekStartsOn) && !postponed
   // timesPerDay multiplies the bar over the whole period: "twice a day"
   // inside a week cadence means 2 × timesPerPeriod completions per week.
   // The HABIT's own override (habit.timesPerDay) wins over the frequency
   // default so two habits on the same cadence can have different per-day
   // counts without duplicating catalog entries.
-  const perDay = effectiveTimesPerDay(habit, frequency)
-  const baseGoal = Math.max(1, Number(frequency && frequency.timesPerPeriod) || 1)
+  const perDay = effectiveTimesPerDay(habit, eff)
+  const baseGoal = Math.max(1, Number(eff && eff.timesPerPeriod) || 1)
   const goal = baseGoal * perDay
-  const done = countDoneInPeriod(habit, frequency, completionsByHabit, dateStr, weekStartsOn)
+  const done = countDoneInPeriod(habit, eff, completionsByHabit, dateStr, weekStartsOn)
   const remaining = Math.max(0, goal - done)
   const dayCompletions = (completionsByHabit[habit.id] || []).filter(c => c.date === dateStr)
-  const slotKeys = resolveTimesOfDay(habit, frequency)
+  const slotKeys = resolveTimesOfDay(habit, eff)
   const slots = slotKeys.filter(k => k).map(key => ({
     key,
     done: countSlotDoneOnDate(habit, dayCompletions, dateStr, key),
@@ -298,9 +386,10 @@ function evaluateHabitStatus(habit, frequency, completionsByHabit, dateStr, week
     remaining,
     satisfied: done >= goal,
     notDueToday: !scheduled && goal <= 1,
-    periodLabel: periodLabel(frequency, dateStr, weekStartsOn),
+    periodLabel: periodLabel(eff, dateStr, weekStartsOn),
     perDay,
-    slots
+    slots,
+    postponed
   }
 }
 
@@ -312,6 +401,7 @@ function evaluateHabitStatus(habit, frequency, completionsByHabit, dateStr, week
 // satisfied PERIODS instead.
 function calculateStreak(habit, frequency, completionsByHabit, today, weekStartsOn = 1) {
   if (!frequency) return 0
+  frequency = effectiveFrequency(habit, frequency)
   const grace = Math.max(0, Number(frequency.graceDays) || 0)
   // habit override wins (times.js) — "Twice a day" cadence with a habit
   // pinned to 3× per day means 3 completions satisfy a day.
@@ -328,7 +418,9 @@ function calculateStreak(habit, frequency, completionsByHabit, today, weekStarts
     let cursor = today
     for (let guard = 0; guard < 3660; guard++) {
       if (isScheduledOn(frequency, cursor, weekStartsOn)) {
-        if (daySatisfied(cursor)) {
+        if (isPostponedOn(habit, cursor)) {
+          // postponed = deliberately not due — like a non-scheduled day
+        } else if (daySatisfied(cursor)) {
           streak++
         } else if (cursor === today) {
           // today pending — does not break the streak
@@ -354,7 +446,9 @@ function calculateStreak(habit, frequency, completionsByHabit, today, weekStarts
     let cursor = today
     for (let guard = 0; guard < 3660; guard++) {
       if (isScheduledOn(frequency, cursor, weekStartsOn)) {
-        if (daySatisfied(cursor)) {
+        if (isPostponedOn(habit, cursor)) {
+          // postponed = deliberately not due — grace applies as if off-day
+        } else if (daySatisfied(cursor)) {
           streak++
         } else if (cursor === today) {
           // today pending — does not break the streak
@@ -464,7 +558,7 @@ function ordinalDay(d) {
 
 function describeFrequency(frequency, habit) {
   if (!frequency) return ''
-  const f = frequency
+  const f = effectiveFrequency(habit, frequency)
   const days = Array.isArray(f.weekdays) && f.weekdays.length
     ? [...f.weekdays].sort((a, b) => a - b).map(d => DAY_NAMES[d]).join(' · ')
     : null
@@ -525,6 +619,13 @@ module.exports = {
   isoWeek,
   systemFrequencies,
   isScheduledOn,
+  effectiveFrequency,
+  habitWeekdays,
+  weekdaysPinnable,
+  isPostponedOn,
+  sanitizePostponedOn,
+  postponeOn,
+  unpostponeOn,
   periodKey,
   periodLabel,
   describeFrequency,

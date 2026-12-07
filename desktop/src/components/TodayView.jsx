@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   indexCompletions,
   evaluateHabitStatus,
@@ -10,10 +10,20 @@ import {
   isWorkoutHabit,
   hasWorkoutLog,
   sanitizeWorkoutSets,
+  isReadingHabit,
+  readingConfigOf,
+  sanitizeReadingLog,
+  isPostponedOn,
+  postponeOn,
+  unpostponeOn,
+  resolveDayEndTime,
+  isDayEndExtension,
   TIME_OF_DAY_SLOTS
 } from '@habit-tracker/core'
 import { useToday } from '../hooks/useToday'
+import { playCompletionChime } from '../celebrate'
 import WorkoutLogDialog from './WorkoutLogDialog'
+import ReadingLogDialog from './ReadingLogDialog'
 
 // TodayView — the app's main page: everything that should be done TODAY,
 // grouped by the part of the day it belongs to. A habit set to "twice a
@@ -71,13 +81,21 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
   // LOCAL calendar date — completions are stored under this convention
   // (SCHEMA.md: completing device's local calendar). useToday re-checks on a
   // slow interval so an app left open overnight rolls to the new day
-  // instead of rendering yesterday forever.
-  const today = useToday()
+  // instead of rendering yesterday forever. Since 2026-12-08 the date
+  // honors the DAY-END TIME (settings.dayEndTime, default 02:00): before
+  // the boundary the previous day is still "today", so a 00:45 check-in
+  // still counts for the evening that just ended.
+  const today = useToday(data?.settings)
   const nowHour = new Date().getHours()
   const currentSlot = slotForHour(nowHour)
   const [showResting, setShowResting] = useState(false)
   // v1.2.0: the occurrence whose workout session is being logged (null = closed).
   const [loggingOcc, setLoggingOcc] = useState(null)
+  // v1.4.0: the occurrence whose reading session is being logged (null = closed).
+  const [readingOcc, setReadingOcc] = useState(null)
+  // Completion feedback (request 2026-12-08): the chime is gated by the
+  // sound setting; the row animation is pure CSS (see habits.css .just-done).
+  const soundOn = (data?.settings?.completionSound !== false)
 
   const freqById = useMemo(() => {
     const map = {}
@@ -120,14 +138,21 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
   //  - each declared time-of-day slot → its own row in that section
   //  - anytime occurrences (null slots, or slotless habits) → one row in
   //    "Anytime" with a ×N progress; every tap adds one completion
+  //  - postponed today → its own bucket with an undo (request 2026-12-08)
   const sections = useMemo(() => {
     const byKey = {}
     for (const s of SLOT_SECTIONS) byKey[s.key] = []
     const anytime = []
     const resting = []
+    const postponed = []
     for (const item of habitsToday) {
       const { habit, frequency, status, slots, streak, weekCounts } = item
       if (!status.scheduled) {
+        if (status.postponed) {
+          // pushed off TODAY on purpose — visible with an undo, never nagging
+          postponed.push(item)
+          continue
+        }
         // Weekly-goal habits (e.g. 2×/week) stay visible while the period
         // still has room; otherwise today is already banked for them.
         if (status.goal <= 1 || status.remaining <= 0) {
@@ -148,7 +173,7 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
         anytime.push(buildOccurrence(habit, frequency, status, 'multi', null, streak, weekCounts, anytimeCount, slotlessDone, dayDone, loggedToday))
       }
     }
-    return { byKey, anytime, resting }
+    return { byKey, anytime, resting, postponed }
   }, [habitsToday, completionsByHabit, today])
 
   // Header progress: every visible occurrence counts once.
@@ -170,11 +195,13 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
 
   const toggleOccurrence = (occ) => {
     const { habit, kind, slotKey, count } = occ
+    const wasDone = occ.done
     const existing = (data.completions || []).filter(c => c.habitId === habit.id && c.date === today)
     const completions = [...(data.completions || [])]
     const newId = crypto.randomUUID
       ? crypto.randomUUID()
       : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    let added = false
     if (kind === 'slot') {
       const matching = existing.filter(c => c.slot === slotKey)
       if (matching.length) {
@@ -191,6 +218,7 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
           note: '',
           createdAt: new Date().toISOString()
         })
+        added = true
       }
     } else {
       // Anytime occurrences: tap fills one at a time up to this row's
@@ -204,15 +232,34 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
           note: '',
           createdAt: new Date().toISOString()
         })
+        added = true
       } else if (slotless.length) {
         const target = slotless[slotless.length - 1]
         const idx = completions.findIndex(c => c.id === target.id)
         if (idx >= 0) completions.splice(idx, 1)
       }
     }
+    // Completion feedback (request 2026-12-08): a short chime the moment
+    // a check-in is ADDED (never on undo). The row itself pops via CSS.
+    if (added && !wasDone && soundOn) playCompletionChime()
     onSave({
       ...data,
       completions,
+      meta: { ...(data.meta || {}), updatedAt: new Date().toISOString() }
+    })
+  }
+
+  // v1.4.0 — postpone a habit for the next day (request 2026-12-08).
+  // Core pure helpers write the IDENTICAL structure the Android app
+  // writes (habit.postponedOn): the day becomes not-due (no streak hit,
+  // no reminders) and the row moves to the "postponed" bucket with an undo.
+  const togglePostpone = (habit) => {
+    const next = isPostponedOn(habit, today)
+      ? unpostponeOn(habit, today)
+      : postponeOn(habit, today)
+    onSave({
+      ...data,
+      habits: (data.habits || []).map(h => (h.id === habit.id ? next : h)),
       meta: { ...(data.meta || {}), updatedAt: new Date().toISOString() }
     })
   }
@@ -259,7 +306,53 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
     })
   }
 
-  const dayName = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  // v1.4.0 — save a reading session (the pages slider, request 2026-12-08):
+  // add-or-edit semantics, the desktop mirror of the mobile
+  // actions.logReadingCompletion (both apps must write byte-identical
+  // structures for the same action).
+  const saveReadingLog = ({ habitId, date, slot, reading }) => {
+    const log = sanitizeReadingLog(reading)
+    const completions = [...(data.completions || [])]
+    const existing = completions.filter(c => c.habitId === habitId && c.date === date)
+    const target = slot
+      ? existing.filter(c => c.slot === slot).pop()
+      : existing.filter(c => !c.slot).pop()
+
+    if (target) {
+      const idx = completions.findIndex(c => c.id === target.id)
+      const next = { ...target }
+      if (log) next.reading = log
+      else delete next.reading
+      completions[idx] = next
+    } else {
+      const newId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      const completion = {
+        id: newId,
+        habitId,
+        date,
+        note: '',
+        createdAt: new Date().toISOString()
+      }
+      if (slot) completion.slot = slot
+      if (log) completion.reading = log
+      completions.push(completion)
+    }
+    if (soundOn) playCompletionChime()
+    setReadingOcc(null)
+    onSave({
+      ...data,
+      completions,
+      meta: { ...(data.meta || {}), updatedAt: new Date().toISOString() }
+    })
+  }
+
+  // The hero shows the EFFECTIVE day (which may be yesterday's calendar
+  // date while the clock sits inside the day-end extension window).
+  const dayName = new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  const dayEnd = resolveDayEndTime(data?.settings)
+  const inDayEndTail = isDayEndExtension(new Date(), dayEnd)
   const ringR = 34
   const ringC = 2 * Math.PI * ringR
   const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0
@@ -291,6 +384,11 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
         <div className="today-hero-text">
           <div className="today-greeting">{greetingFor(nowHour)}</div>
           <div className="today-date">{dayName}</div>
+          {inDayEndTail && (
+            <div className="today-dayend-hint" title="The day rolls over at the time set in Settings → Calendar">
+              🌙 still counting for this day — the new one starts at {dayEnd}
+            </div>
+          )}
           <div className="today-progress-label">
             <span className="done">{progress.done}</span> of {progress.total} done today
           </div>
@@ -331,11 +429,39 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
                 onToggle={() => toggleOccurrence(occ)}
                 onEdit={() => onEditHabit(occ.habit)}
                 onLogWorkout={isWorkoutHabit(occ.habit) ? () => setLoggingOcc(occ) : null}
+                onLogReading={isReadingHabit(occ.habit) ? () => setReadingOcc(occ) : null}
+                onPostpone={() => togglePostpone(occ.habit)}
               />
             ))}
           </div>
         )
       })}
+
+      {/* v1.4.0 — habits postponed for today (request 2026-12-08) */}
+      {sections.postponed.length > 0 && (
+        <div className="today-section is-postponed" data-testid="postponed-section">
+          <div className="today-section-head">
+            <span className="today-section-icon">⏭️</span>
+            <span className="today-section-title">Postponed to the next day</span>
+            <span className="today-section-count">{sections.postponed.length}</span>
+          </div>
+          {sections.postponed.map(item => (
+            <OccurrenceRow
+              key={`post-${item.habit.id}`}
+              occ={{ ...item, kind: 'postponed', slotKey: null, done: false, doneCount: 0, count: 1 }}
+              onToggle={() => {
+                // A postponed habit can still be checked off if the user
+                // changes their mind (bonus check-in semantics).
+                toggleOccurrence({ ...item, kind: 'multi', slotKey: null, count: 999999 })
+              }}
+              onEdit={() => onEditHabit(item.habit)}
+              onLogWorkout={null}
+              onLogReading={null}
+              onPostpone={() => togglePostpone(item.habit)}
+            />
+          ))}
+        </div>
+      )}
 
       {sections.resting.length > 0 && (
         <>
@@ -353,6 +479,8 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
               }}
               onEdit={() => onEditHabit(item.habit)}
               onLogWorkout={null}
+              onLogReading={null}
+              onPostpone={null}
             />
           ))}
         </>
@@ -369,21 +497,53 @@ export default function TodayView({ data, onSave, onEditHabit, onAddHabit }) {
           onClose={() => setLoggingOcc(null)}
         />
       )}
+
+      {/* v1.4.0 — the reading pages slider (opens from the book button) */}
+      {readingOcc && (
+        <ReadingLogDialog
+          habit={readingOcc.habit}
+          today={today}
+          data={data}
+          occ={readingOcc}
+          onSave={saveReadingLog}
+          onClose={() => setReadingOcc(null)}
+        />
+      )}
     </div>
   )
 }
 
-function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
+// OccurrenceRow — one checkable occurrence. The check circle POPS the
+// moment it turns done (`.just-done` CSS animation — request 2026-12-08).
+function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout, onLogReading, onPostpone }) {
   const { habit, frequency, status, kind, slotKey, done, count, doneCount, dayDone } = occ
   const color = habit.color || (frequency && frequency.color) || '#34d399'
   const cadence = describeFrequency(frequency, habit)
   const streak = occ.streak ?? 0
+  const description = habit.description && String(habit.description).trim()
+
+  // The satisfying pop: track done transitions false → true and flash the
+  // animation class for its duration (the keyframe re-arms because the
+  // class is removed after it finishes).
+  const [justDone, setJustDone] = useState(false)
+  const prevDoneRef = useRef(done)
+  useEffect(() => {
+    if (done && !prevDoneRef.current) {
+      setJustDone(true)
+      const t = setTimeout(() => setJustDone(false), 700)
+      prevDoneRef.current = done
+      return () => clearTimeout(t)
+    }
+    prevDoneRef.current = done
+    return undefined
+  }, [done])
 
   const slotMeta = slotKey ? TIME_OF_DAY_SLOTS.find(s => s.key === slotKey) : null
   const label = slotMeta ? slotMeta.label : 'Done'
 
   const weekCounts = occ.weekCounts || []
-  const weekDots = kind !== 'resting' && weekCounts.length === 7 ? weekCounts : null
+  const weekDots = kind !== 'resting' && kind !== 'postponed' && weekCounts.length === 7 ? weekCounts : null
+  const readingConfig = isReadingHabit(habit) ? readingConfigOf(habit) : null
 
   // The small progress chip next to the cadence.
   const periodWord = frequency && (frequency.kind === 'weekly' || frequency.kind === 'every-n-weeks')
@@ -392,6 +552,8 @@ function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
   let progressChip = null
   if (kind === 'resting') {
     progressChip = <span className="habit-progress">· resting today</span>
+  } else if (kind === 'postponed') {
+    progressChip = <span className="habit-progress">· postponed to the next day</span>
   } else if (kind === 'multi' && count > 1) {
     progressChip = <span className="habit-progress">· {doneCount}/{count} anytime</span>
   } else if (kind === 'slot' && status.perDay > 1) {
@@ -402,7 +564,7 @@ function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
 
   return (
     <div
-      className={`habit-row ${done ? 'is-done' : ''} ${kind === 'resting' ? 'is-resting' : ''}`}
+      className={`habit-row ${done ? 'is-done' : ''} ${kind === 'resting' ? 'is-resting' : ''} ${kind === 'postponed' ? 'is-postponed' : ''}`}
       style={{ '--habit-color': color }}
     >
       <div className="habit-icon" style={{ background: `color-mix(in srgb, ${color} 22%, transparent)` }} title="Edit habit" onClick={onEdit}>
@@ -413,8 +575,14 @@ function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
           <span>{habit.title}</span>
           {streak > 0 && <span className={`habit-streak ${streak >= 7 ? 'hot' : ''}`}>🔥 {streak}</span>}
         </div>
+        {description && (
+          <div className="habit-description" title={description}>{description}</div>
+        )}
         <div className="habit-sub">
           <span className="habit-cadence">{cadence}</span>
+          {readingConfig && readingConfig.bookTitle && (
+            <span className="habit-progress">· 📖 {readingConfig.bookTitle}</span>
+          )}
           {progressChip}
         </div>
       </div>
@@ -426,7 +594,7 @@ function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
         </div>
       )}
       <div className="habit-actions">
-        {onLogWorkout && kind !== 'resting' && (
+        {onLogWorkout && kind !== 'resting' && kind !== 'postponed' && (
           <button
             className={`workout-log-btn ${occ.loggedToday ? 'logged' : ''}`}
             onClick={onLogWorkout}
@@ -437,8 +605,43 @@ function OccurrenceRow({ occ, onToggle, onEdit, onLogWorkout }) {
             🏋️
           </button>
         )}
+        {onLogReading && kind !== 'resting' && kind !== 'postponed' && (
+          <button
+            className={`workout-log-btn ${occ.loggedToday ? 'logged' : ''}`}
+            onClick={onLogReading}
+            title={occ.loggedToday ? 'View / edit today’s reading log' : 'Log pages read (slider)'}
+            aria-label={`Log reading for ${habit.title}`}
+            style={{ '--habit-color': color }}
+            data-testid="log-reading-btn"
+          >
+            📖
+          </button>
+        )}
+        {onPostpone && kind !== 'resting' && kind !== 'postponed' && !done && (
+          <button
+            className="workout-log-btn"
+            onClick={onPostpone}
+            title="Postpone for the next day — today stops counting and nothing breaks"
+            aria-label={`Postpone ${habit.title} to the next day`}
+            style={{ '--habit-color': color }}
+            data-testid="postpone-btn"
+          >
+            ⏭️
+          </button>
+        )}
+        {kind === 'postponed' && onPostpone && (
+          <button
+            className="btn-ghost postpone-undo"
+            onClick={onPostpone}
+            title="Bring it back to today"
+            aria-label={`Undo postponing ${habit.title}`}
+            data-testid="undo-postpone-btn"
+          >
+            ↩️ undo
+          </button>
+        )}
         <button
-          className={`slot-check ${done ? 'on' : ''}`}
+          className={`slot-check ${done ? 'on' : ''} ${justDone ? 'just-done' : ''}`}
           onClick={onToggle}
           title={done ? `Undo ${label.toLowerCase()} check-in` : `Check off ${label.toLowerCase()}`}
           aria-label={`${done ? 'Undo' : 'Check'} ${habit.title}${slotKey ? ` (${label})` : ''}`}

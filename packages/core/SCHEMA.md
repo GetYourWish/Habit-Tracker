@@ -93,6 +93,9 @@ for the cadence), `graceDays` (missed days tolerated before a streak breaks).
 | `archived` | boolean | Archived habits keep history, leave Today |
 | `timesPerDay` | number (1–12), optional | **Per-habit override** of the frequency's default per-day count — this is how "3× a day" lives on any cadence |
 | `timesOfDay` | array, optional | **One entry per occurrence**: a slot key (`morning` \| `afternoon` \| `evening` \| `night`) or `null` (= Anytime). `[ "morning", "evening" ]` = brush after breakfast and before bed. An all-`null` list is equivalent to absent |
+| `description` | string ≤ 280 chars, optional | Free-form note shown under the title on the Today page (v1.4.0) |
+| `weekdays` | array of 0–6 (0 = Sunday), optional | **Per-habit weekday pin** (v1.4.0): restricts the habit to these days on top of its cadence. Applies to `daily`/`weekdays`/`weekly`/`every-n-weeks` kinds (a daily habit pinned to `[1,3,5]` IS a Mon/Wed/Fri habit); ignored for date-phased kinds. Absent/empty/7-days = follow the cadence |
+| `postponedOn` | array of `YYYY-MM-DD`, optional | **Days this habit was postponed** (v1.4.0). A postponed day is not a due day: no streak hit, no reminders/nudges, shown as "postponed" with an undo. Sorted, unique, capped at 366 entries |
 
 Resolution rules (core `resolveTimesOfDay`): invalid keys normalize to `null`;
 entries beyond the effective `timesPerDay` are dropped; an all-`null` list
@@ -108,6 +111,7 @@ present, else `frequency.timesPerDay`, else 1 (`effectiveTimesPerDay`).
 | `date` | `YYYY-MM-DD` | Local calendar date of the check-in |
 | `slot` | `'morning'` \| `'afternoon'` \| `'evening'` \| `'night'`, optional | Which occurrence this check-in satisfied. Absent = an Anytime check-in: it counts toward totals but satisfies no specific slot |
 | `note` | string | Optional |
+| `reading` | `{ pages: number 1–1000, book?: string }`, optional | **Reading session log** (v1.4.0): the pages from the check-in slider and the book title AT CHECK-IN TIME (history stays truthful when the book changes). Saving uses the same add-or-edit semantics as `sets` |
 | `createdAt` | ISO timestamp | When it was recorded |
 
 Healing (idempotent): duplicates by `id`, orphaned `habitId`s and malformed
@@ -382,6 +386,54 @@ plan and cancels today's entry. Works with or without `habit.reminder`.
 master switch) and `nudgeDelayMinutes` (number, clamped 5–240, default
 30). `settings.units` is `'kg' | 'lb'` (default kg) — the display unit for
 workout weights.
+
+## v1.4.0 additive fields (day end, reading, postpone, weekday pin, notification actions) — schemaVersion stays 1
+
+Same additive rules as v1.2.0: healing never touches these keys, the
+rebase carries them, old apps ignore them. Verified by
+`tests/dayend.test.js` / `tests/reading.test.js` /
+`tests/schedule-overrides.test.js` / `tests/reminderplan.test.js` and the
+dual-runtime fixture contract (unchanged — `createDefaultData()` output is
+byte-identical; every default below is resolved at runtime).
+
+### `settings.dayEndTime` — the configurable day rollover
+
+`'HH:MM'`, default `'02:00'`. The moment one habit-day rolls into the
+next: any wall-clock time BEFORE it still belongs to the previous calendar
+date (`core.effectiveToday`), so a 00:45 check-in counts for the evening
+that just ended. `'00:00'` = the classic midnight rollover. Applies to
+check-in dating, the Today page and the reminder/nudge plan on BOTH apps.
+
+### `settings.notifications.reminderMessage` — the default reminder body
+
+String ≤ 140 chars, default ``Reminder: it’s time to check it off.``
+(`DEFAULT_REMINDER_MESSAGE`). Resolution per notification:
+`habit.reminder.message` → this setting → the built-in default.
+`habit.nudge.messages` (array ≤ 10 × 140) is the nudge message POOL — a
+deterministic pick per (habit, day) varies the wording day to day while
+staying stable across re-syncs; it wins over the legacy single
+`habit.nudge.message`.
+
+### `habit.reading` — the reading habit config
+
+| Field | Type | Meaning |
+|---|---|---|
+| `bookTitle` | string ≤ 120 chars, optional | The book being read; shown on Today and snapshotted into every session log |
+| `dailyPages` | number 1–200, optional | The daily page goal shown next to the slider |
+
+Presence of either makes the habit a **reading habit**: its Today rows
+grow a 📖 button opening the pages slider (mobile `ReadingSheet`, desktop
+`ReadingLogDialog`). Reports can aggregate through `summarizeReading`
+(sessions / total pages / per-book breakdown).
+
+### `habit.notificationAction` — the notification click action
+
+`{ openFile: string }` — an absolute local path. On the DESKTOP, clicking
+this habit's reminder/nudge toast opens THAT FILE with the OS default app
+(`shell.openPath`) instead of just focusing the app; on ANDROID the tap
+opens that habit's editor (the platform gives no shared primitive for
+arbitrary file opening — an allowed plumbing difference; the resulting
+habit.json is identical).
 
 ## Additive rebase (SYNC-DESIGN Option A)
 

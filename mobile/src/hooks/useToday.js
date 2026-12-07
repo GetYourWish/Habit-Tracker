@@ -8,18 +8,30 @@
 //
 // Android suspends timers while backgrounded, so the interval alone could
 // stay stale after a resume — the hook also re-checks on every transition to
-// 'active' (same pattern as useTracker's foreground refresh).
+// 'active' (same pattern as useTracker's foreground refresh). The listener
+// is subscribed ONCE (the latest settings are read through a ref), so a
+// settings change never churns the AppState subscription.
+//
+// 2026-12-08: "today" now honors the configurable DAY-END TIME
+// (settings.dayEndTime, default 02:00 — core/dayend.js). Between midnight
+// and the day-end boundary the PREVIOUS day is still "today", so a habit
+// checked at 00:45 counts for the evening that just ended. Pass the data
+// settings (or the whole data object); no argument = default 02:00.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
-import { getCurrentDate } from '@habit-tracker/core'
+import { resolveDayEndTime, effectiveToday } from '@habit-tracker/core'
 
-export function useToday(intervalMs = 30000) {
-  const [today, setToday] = useState(getCurrentDate())
+export function useToday(settings, intervalMs = 30000) {
+  // Always resolve with the LATEST settings without re-subscribing timers.
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const compute = () => effectiveToday(new Date(), resolveDayEndTime(settingsRef.current || {}))
+  const [today, setToday] = useState(compute)
 
   useEffect(() => {
     const check = () => {
-      const now = getCurrentDate()
+      const now = compute()
       setToday(prev => (prev === now ? prev : now))
     }
 
@@ -35,6 +47,12 @@ export function useToday(intervalMs = 30000) {
       subscription?.remove?.()
     }
   }, [intervalMs])
+
+  // A settings change (day-end time edited) re-resolves immediately.
+  useEffect(() => {
+    const now = compute()
+    setToday(prev => (prev === now ? prev : now))
+  }, [settings])
 
   return today
 }

@@ -8,8 +8,8 @@
 // every number comes from @habit-tracker/core over the same habit.json the
 // desktop renders — byte-identical parity.
 
-import React, { useMemo, useState } from 'react'
-import { View, Text, ScrollView, Pressable, RefreshControl, StyleSheet } from 'react-native'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { View, Text, ScrollView, Pressable, RefreshControl, StyleSheet, Animated } from 'react-native'
 import { MaterialCommunityIcons as Icon } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -22,14 +22,21 @@ import {
   systemFrequencies,
   isWorkoutHabit,
   hasWorkoutLog,
+  isReadingHabit,
+  readingConfigOf,
+  isPostponedOn,
+  resolveDayEndTime,
+  isDayEndExtension,
   TIME_OF_DAY_SLOTS
 } from '@habit-tracker/core'
-import { toggleHabitCompletion, frequencyFor } from '../actions.js'
+import { toggleHabitCompletion, postponeHabit as postponeAction, unpostponeHabit as unpostponeAction, frequencyFor } from '../actions.js'
 import { useToday } from '../hooks/useToday.js'
 import { checkInTick } from '../haptics.js'
+import { playCompletionChime, POP_SPRING } from '../celebrate.js'
 import { SPACING, TYPE } from '../theme.js'
 import { GlassCard, FilledButton, Snackbar } from './ui.js'
 import { WorkoutSheet } from './WorkoutSheet.js'
+import { ReadingSheet } from './ReadingSheet.js'
 
 // Fallback cadence for habits with a broken frequency reference (desktop
 // TodayView parity — legacy files get working rows, never dead check rows).
@@ -134,20 +141,42 @@ function withAlpha(hex, alpha) {
 }
 
 // One checkable occurrence of a habit today (desktop OccurrenceRow parity).
-// Workout habits (v1.2.0) additionally carry a "Log workout" dumbbell that
-// opens the set logger instead of a bare check-in.
-function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
+// Workout habits (v1.2.0) additionally carry a "Log workout" dumbbell and
+// reading habits (v1.4.0) a 📖 book button — both open their logger instead
+// of a bare check-in. A ⏭ button postpones the habit for the next day
+// (request 2026-12-08). The check circle POPS via Animated.spring the
+// moment it turns done (completion feedback — desktop .just-done parity).
+function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout, onLogReading, onPostpone }) {
   const { habit, kind, slotKey, done, count, doneCount, dayDone, status } = occ
   const color = habit.color || '#34d399'
   const cadence = describeFrequency(occ.frequency, habit)
   const streak = occ.streak || 0
   const slotMeta = slotKey ? TIME_OF_DAY_SLOTS.find(s => s.key === slotKey) : null
   const label = slotMeta ? slotMeta.label : 'check'
-  const workout = kind !== 'resting' && isWorkoutHabit(habit)
+  const workout = kind !== 'resting' && kind !== 'postponed' && isWorkoutHabit(habit)
   const logged = workout && occ.loggedToday
+  const reading = kind !== 'resting' && kind !== 'postponed' && isReadingHabit(habit)
+  const description = habit.description && String(habit.description).trim()
+    ? String(habit.description).trim()
+    : null
+  const book = reading ? readingConfigOf(habit) : null
+
+  // The satisfying pop: scale-bounce the circle when done flips true.
+  const pop = useRef(new Animated.Value(1)).current
+  const prevDone = useRef(done)
+  useEffect(() => {
+    if (done && !prevDone.current) {
+      Animated.sequence([
+        Animated.spring(pop, { toValue: 1.3, ...POP_SPRING, useNativeDriver: true }),
+        Animated.spring(pop, { toValue: 1, ...POP_SPRING, useNativeDriver: true })
+      ]).start()
+    }
+    prevDone.current = done
+  }, [done, pop])
 
   let progressChip = null
   if (kind === 'resting') progressChip = '· resting today'
+  else if (kind === 'postponed') progressChip = '· postponed to the next day'
   else if (kind === 'multi' && count > 1) progressChip = `· ${doneCount}/${count} anytime`
   else if (kind === 'slot' && status && status.perDay > 1) progressChip = `· ${dayDone}/${status.perDay} today`
   else if (status && status.goal > 1) progressChip = `· ${status.done}/${status.goal} this period`
@@ -188,8 +217,13 @@ function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
               </View>
             ) : null}
           </View>
-          <Text style={{ color: theme.textSecondary, fontSize: 12.5, marginTop: 2 }}>
-            {cadence}{progressChip ? ` ${progressChip}` : ''}
+          {description ? (
+            <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 1 }} numberOfLines={1}>
+              {description}
+            </Text>
+          ) : null}
+          <Text style={{ color: theme.textSecondary, fontSize: 12.5, marginTop: 2 }} numberOfLines={1}>
+            {cadence}{book && book.bookTitle ? ` · 📖 ${book.bookTitle}` : ''}{progressChip ? ` ${progressChip}` : ''}
           </Text>
         </View>
         {occ.weekCounts && occ.weekCounts.length === 7 && kind !== 'resting' ? (
@@ -220,6 +254,69 @@ function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
             />
           </Pressable>
         ) : null}
+        {reading && onLogReading ? (
+          <Pressable
+            onPress={onLogReading}
+            android_ripple={{ color: theme.ripple, borderless: true, radius: 22 }}
+            hitSlop={6}
+            accessibilityLabel={`Log reading for ${habit.title}`}
+            accessibilityRole="button"
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 12,
+              borderWidth: 1.5,
+              borderColor: occ.readingLogged ? color : theme.border,
+              backgroundColor: occ.readingLogged ? withAlpha(color, 0.18) : theme.bgSecondary,
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <Text style={{ fontSize: 16 }}>📖</Text>
+          </Pressable>
+        ) : null}
+        {onPostpone && kind !== 'resting' && kind !== 'postponed' && !done ? (
+          <Pressable
+            onPress={onPostpone}
+            android_ripple={{ color: theme.ripple, borderless: true, radius: 22 }}
+            hitSlop={6}
+            accessibilityLabel={`Postpone ${habit.title} to the next day`}
+            accessibilityRole="button"
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 12,
+              borderWidth: 1.5,
+              borderColor: theme.border,
+              backgroundColor: theme.bgSecondary,
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <Icon name="skip-next" size={17} color={theme.textSecondary} />
+          </Pressable>
+        ) : null}
+        {kind === 'postponed' && onPostpone ? (
+          <Pressable
+            onPress={onPostpone}
+            android_ripple={{ color: theme.ripple, borderless: true, radius: 22 }}
+            hitSlop={6}
+            accessibilityLabel={`Undo postponing ${habit.title}`}
+            accessibilityRole="button"
+            style={{
+              borderRadius: 12,
+              borderWidth: 1.5,
+              borderColor: theme.border,
+              backgroundColor: theme.bgSecondary,
+              paddingHorizontal: 10,
+              height: 38,
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <Text style={{ color: theme.textSecondary, fontWeight: '700', fontSize: 12 }}>↩︎ undo</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={onToggle}
           android_ripple={{ color, borderless: true, radius: 26 }}
@@ -229,7 +326,7 @@ function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
           accessibilityState={{ checked: !!done }}
           style={{ alignItems: 'center', gap: 2 }}
         >
-          <View
+          <Animated.View
             style={{
               width: 38,
               height: 38,
@@ -238,7 +335,8 @@ function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
               borderColor: done ? color : theme.border,
               backgroundColor: done ? color : theme.bgSecondary,
               alignItems: 'center',
-              justifyContent: 'center'
+              justifyContent: 'center',
+              transform: [{ scale: pop }]
             }}
           >
             <Icon
@@ -246,7 +344,7 @@ function OccurrenceRow({ theme, occ, onToggle, onEdit, onLogWorkout }) {
               size={done ? 21 : 18}
               color={done ? '#ffffff' : theme.textSecondary}
             />
-          </View>
+          </Animated.View>
           <Text style={{ fontSize: 10, fontWeight: '700', color: done ? color : theme.textMuted, letterSpacing: 0.2 }}>
             {slotKey ? label.toLowerCase() : 'check'}
           </Text>
@@ -268,17 +366,24 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
   // LOCAL calendar date — completions are stored under this convention
   // (SCHEMA.md). useToday re-checks on a slow interval (and on app foreground
   // — Android suspends timers while backgrounded) so the screen rolls to the
-  // new day instead of rendering yesterday forever.
-  const today = useToday()
+  // new day instead of rendering yesterday forever. Since 2026-12-08 the
+  // date honors the DAY-END TIME (settings.dayEndTime, default 02:00): a
+  // 00:45 check-in still counts for the evening that just ended.
+  const today = useToday(data && data.settings)
   const nowHour = new Date().getHours()
   const currentSlot = slotForHour(nowHour)
   const [showResting, setShowResting] = useState(false)
   // The workout logger (v1.2.0): the occurrence whose session is being
   // logged. null = closed.
   const [workoutOcc, setWorkoutOcc] = useState(null)
+  // The reading logger (v1.4.0): same pattern for reading habits.
+  const [readingOcc, setReadingOcc] = useState(null)
   // A failed check-in write must never be silent: the tap visibly did
   // nothing before, with no hint that the data was never saved.
   const [snack, setSnack] = useState('')
+  // Completion feedback (request 2026-12-08): the chime plays when a
+  // check-in ADDS a completion (gated by the sound setting).
+  const soundOn = (data && data.settings && data.settings.completionSound) !== false
 
   const completionsByHabit = useMemo(
     () => indexCompletions(data.completions || []),
@@ -303,15 +408,21 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
     })
   }, [data, completionsByHabit, today, weekStartsOn])
 
-  // Bucket habits into today sections (desktop sections parity).
+  // Bucket habits into today sections (desktop sections parity). Postponed
+  // habits get their own bucket with an undo (request 2026-12-08).
   const sections = useMemo(() => {
     const byKey = {}
     for (const s of TIME_OF_DAY_SLOTS) byKey[s.key] = []
     const anytime = []
     const resting = []
+    const postponed = []
     for (const item of habitsToday) {
       const { habit, frequency, status, slots, streak, weekCounts } = item
       if (!status.scheduled) {
+        if (status.postponed) {
+          postponed.push({ ...item, kind: 'postponed', slotKey: null, done: false, doneCount: 0, count: 1 })
+          continue
+        }
         if (status.goal <= 1 || status.remaining <= 0) {
           resting.push(item)
           continue
@@ -321,6 +432,7 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
       const slotlessDone = dayComps.filter(c => !c.slot).length
       const dayDone = dayComps.length
       const loggedToday = dayComps.some(c => hasWorkoutLog(c))
+      const readingLogged = dayComps.some(c => c.reading)
       const slotKeys = slots.filter(k => k)
       const anytimeCount = status.perDay - slotKeys.length
       for (const key of slotKeys) {
@@ -333,7 +445,8 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
           dayDone,
           done: s.satisfied,
           doneCount: s.done,
-          loggedToday
+          loggedToday,
+          readingLogged
         })
       }
       if (anytimeCount > 0) {
@@ -345,11 +458,12 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
           done: slotlessDone >= anytimeCount,
           doneCount: slotlessDone,
           dayDone,
-          loggedToday
+          loggedToday,
+          readingLogged
         })
       }
     }
-    return { byKey, anytime, resting }
+    return { byKey, anytime, resting, postponed }
   }, [habitsToday, completionsByHabit, today])
 
   const progress = useMemo(() => {
@@ -370,14 +484,17 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
 
   const toggle = (occ) => {
     // v1.2.0 haptic tick — instant confirmation the tap registered (the
-    // verified SAF write lands underneath ~1–2 s later).
+    // verified SAF write lands underneath ~1–2 s later). v1.4.0: the
+    // completion chime joins it when a check-in is ADDED (never on undo).
+    const adding = !occ.done
     checkInTick()
+    if (adding && soundOn) playCompletionChime()
     store.mutate((d, now) =>
       toggleHabitCompletion(
         d,
         occ.kind === 'slot'
           ? { habitId: occ.habit.id, date: today, slot: occ.slotKey }
-          : occ.kind === 'resting'
+          : occ.kind === 'resting' || occ.kind === 'postponed'
             ? { habitId: occ.habit.id, date: today, slot: null, count: 999999 }
             : { habitId: occ.habit.id, date: today, slot: null, count: occ.count },
         now
@@ -385,8 +502,23 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
     ).catch(() => setSnack('Check-in could not be saved — try again.'))
   }
 
+  // v1.4.0 — postpone for the next day (request 2026-12-08): the day
+  // becomes not-due (no streak hit, no reminders) and the row moves to
+  // the postponed bucket with an undo. Both write through the shared
+  // actions so desktop and Android persist identical data.
+  const togglePostpone = (habit) => {
+    const action = isPostponedOn(habit, today) ? unpostponeAction : postponeAction
+    store
+      .mutate((d, now) => action(d, habit.id, today, now))
+      .catch(() => setSnack('Could not save — try again.'))
+  }
+
   const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0
-  const dayName = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  // The hero shows the EFFECTIVE day (which may be yesterday's calendar
+  // date while the clock sits inside the day-end extension window).
+  const dayName = new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  const dayEnd = resolveDayEndTime(data && data.settings)
+  const inDayEndTail = isDayEndExtension(new Date(), dayEnd)
   const accent = theme.flowState
 
   if ((data.habits || []).filter(h => !h.archived).length === 0) {
@@ -433,6 +565,11 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
               {greetingFor(nowHour)}
             </Text>
             <Text style={{ color: theme.textSecondary, ...TYPE.secondary, marginTop: 2 }}>{dayName}</Text>
+            {inDayEndTail ? (
+              <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 1 }}>
+                🌙 still counting for this day — the new one starts at {dayEnd}
+              </Text>
+            ) : null}
             <Text style={{ color: theme.textPrimary, fontSize: 13.5, fontWeight: '700', marginTop: SPACING.sm }}>
               <Text style={{ color: accent }}>{progress.done}</Text> of {progress.total} done today
             </Text>
@@ -475,11 +612,42 @@ export function TodayScreen({ theme, state, store, refreshing, onRefresh, onAddH
                   onToggle={() => toggle(occ)}
                   onEdit={() => onEditHabit(occ.habit)}
                   onLogWorkout={() => setWorkoutOcc(occ)}
+                  onLogReading={() => setReadingOcc(occ)}
+                  onPostpone={() => togglePostpone(occ.habit)}
                 />
               ))}
             </View>
           )
         })}
+
+        {/* v1.4.0 — habits postponed for today (request 2026-12-08) */}
+        {sections.postponed.length > 0 ? (
+          <View style={{ marginBottom: SPACING.md }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.sm, paddingHorizontal: SPACING.xs }}>
+              <Text style={{ fontSize: 18 }}>⏭️</Text>
+              <Text style={{ color: theme.textPrimary, fontSize: 15, fontWeight: '800', letterSpacing: -0.2 }}>
+                Postponed to the next day
+              </Text>
+              <View style={{ marginLeft: 'auto', backgroundColor: theme.rowFill, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 2 }}>
+                <Text style={{ color: theme.textSecondary, fontSize: 11.5, fontWeight: '700' }}>
+                  {sections.postponed.length}
+                </Text>
+              </View>
+            </View>
+            {sections.postponed.map(occ => (
+              <OccurrenceRow
+                key={`post-${occ.habit.id}`}
+                theme={theme}
+                occ={occ}
+                onToggle={() => toggle(occ)}
+                onEdit={() => onEditHabit(occ.habit)}
+                onLogWorkout={null}
+                onLogReading={null}
+                onPostpone={() => togglePostpone(occ.habit)}
+              />
+            ))}
+          </View>
+        ) : null}
 
         {sections.resting.length > 0 && (
           <Pressable

@@ -32,7 +32,9 @@ const { checkSchemaVersion, validateAndHealData } = require('./src/schema')
 const recurrence = require('./src/recurrence')
 const times = require('./src/times')
 const workouts = require('./src/workouts')
+const reading = require('./src/reading')
 const reminderplan = require('./src/reminderplan')
+const dayend = require('./src/dayend')
 const { rebaseSaveOntoFresh } = require('./src/merge')
 const { STARTER_GROUPS, STARTER_HABITS } = require('./src/presets')
 
@@ -67,6 +69,13 @@ module.exports = {
   // recurrence engine (canonical habit math)
   systemFrequencies: recurrence.systemFrequencies,
   isScheduledOn: recurrence.isScheduledOn,
+  effectiveFrequency: recurrence.effectiveFrequency,
+  habitWeekdays: recurrence.habitWeekdays,
+  weekdaysPinnable: recurrence.weekdaysPinnable,
+  isPostponedOn: recurrence.isPostponedOn,
+  sanitizePostponedOn: recurrence.sanitizePostponedOn,
+  postponeOn: recurrence.postponeOn,
+  unpostponeOn: recurrence.unpostponeOn,
   periodKey: recurrence.periodKey,
   periodLabel: recurrence.periodLabel,
   countDoneInPeriod: recurrence.countDoneInPeriod,
@@ -106,6 +115,21 @@ module.exports = {
   draftToSets: workouts.draftToSets,
   summarizeWorkout: workouts.summarizeWorkout,
   formatSetEntry: workouts.formatSetEntry,
+  // reading habits (book title + pages slider — 2026-12-08)
+  MAX_BOOK_TITLE_LEN: reading.MAX_BOOK_TITLE_LEN,
+  READING_MIN_PAGES: reading.MIN_PAGES,
+  READING_MAX_PAGES: reading.MAX_PAGES,
+  readingConfigOf: reading.readingConfigOf,
+  isReadingHabit: reading.isReadingHabit,
+  sanitizeReadingLog: reading.sanitizeReadingLog,
+  hasReadingLog: reading.hasReadingLog,
+  lastReadingLog: reading.lastReadingLog,
+  summarizeReading: reading.summarizeReading,
+  // configurable day-end time (2026-12-08)
+  DEFAULT_DAY_END_TIME: dayend.DEFAULT_DAY_END_TIME,
+  resolveDayEndTime: dayend.resolveDayEndTime,
+  effectiveToday: dayend.effectiveToday,
+  isDayEndExtension: dayend.isDayEndExtension,
   // reminder + nudge planning (v1.2.0 — shared by both apps)
   SLOT_REMINDER_TIMES: reminderplan.SLOT_REMINDER_TIMES,
   DEFAULT_SETTINGS_NOTIFICATIONS: reminderplan.DEFAULT_SETTINGS_NOTIFICATIONS,
@@ -116,12 +140,16 @@ module.exports = {
   NUDGE_MIN_DELAY: reminderplan.NUDGE_MIN_DELAY,
   NUDGE_MAX_DELAY: reminderplan.NUDGE_MAX_DELAY,
   NUDGE_MAX_MESSAGE_LEN: reminderplan.NUDGE_MAX_MESSAGE_LEN,
+  NUDGE_MAX_MESSAGES: reminderplan.NUDGE_MAX_MESSAGES,
   DEFAULT_NUDGE_MESSAGES: reminderplan.DEFAULT_NUDGE_MESSAGES,
+  DEFAULT_REMINDER_MESSAGE: reminderplan.DEFAULT_REMINDER_MESSAGE,
+  REMINDER_MAX_MESSAGE_LEN: reminderplan.REMINDER_MAX_MESSAGE_LEN,
   isValidTime: reminderplan.isValidTime,
   parseTime: reminderplan.parseTime,
   formatTime: reminderplan.formatTime,
   localYmd: reminderplan.localYmd,
   reminderContent: reminderplan.reminderContent,
+  nudgeMessagesOf: reminderplan.nudgeMessagesOf,
   frequencyForReminders: reminderplan.frequencyForReminders,
   notificationSettings: reminderplan.notificationSettings,
   resolveReminderTime: reminderplan.resolveReminderTime,

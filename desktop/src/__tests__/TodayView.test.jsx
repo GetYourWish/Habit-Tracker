@@ -46,10 +46,12 @@ describe('TodayView (main page)', () => {
     const data = makeData()
     render(<TodayView data={data} onSave={() => {}} onEditHabit={() => {}} onAddHabit={() => {}} />)
     // Brush teeth = 2 occurrences (morning + evening) → two slot buttons.
-    const brushButtons = screen.getAllByLabelText(/brush teeth/i)
+    // Postpone buttons also carry the habit name — count the CHECK buttons
+    // precisely so the row extras (postpone / reading) don't skew the count.
+    const brushButtons = screen.getAllByLabelText(/^(Undo |Check )?brush teeth( \(morning\)| \(evening\))?$/i)
     expect(brushButtons.length).toBe(2)
     // Drink water = 3 occurrences (morning/afternoon/evening) → three.
-    const waterButtons = screen.getAllByLabelText(/drink water/i)
+    const waterButtons = screen.getAllByLabelText(/^(Undo |Check )?drink water( \(morning\)| \(afternoon\)| \(evening\))?$/i)
     expect(waterButtons.length).toBe(3)
   })
 

@@ -3,7 +3,11 @@ import { applyTheme, readStoredTheme } from '../theme'
 import {
   notificationSettings,
   DEFAULT_SETTINGS_NOTIFICATIONS,
-  NUDGE_DELAY_OPTIONS
+  DEFAULT_REMINDER_MESSAGE,
+  NUDGE_DELAY_OPTIONS,
+  REMINDER_MAX_MESSAGE_LEN,
+  resolveDayEndTime,
+  DEFAULT_DAY_END_TIME
 } from '@habit-tracker/core'
 
 // Settings — lean habit-app settings: data file, appearance, calendar.
@@ -209,6 +213,44 @@ function Settings({ data, onSave, dataFile, conflicts, onBackupNow, onOpenFolder
               <p className="setting-note">Used by habits that don’t pick their own time.</p>
             </div>
 
+            <div className="setting-item">
+              <label htmlFor="default-reminder-message">Default reminder message</label>
+              <input
+                id="default-reminder-message"
+                type="text"
+                value={notif.reminderMessage === DEFAULT_REMINDER_MESSAGE ? '' : notif.reminderMessage}
+                onChange={e => updateNotificationSetting({ reminderMessage: e.target.value })}
+                placeholder={DEFAULT_REMINDER_MESSAGE}
+                maxLength={REMINDER_MAX_MESSAGE_LEN}
+                aria-label="Default reminder message"
+                data-testid="default-reminder-message"
+              />
+              <p className="setting-note">
+                The text every reminder shows when the time is up (unless a habit carries its own
+                message in its editor). Leave empty for the built-in default.
+              </p>
+            </div>
+
+            <h3 style={{ marginTop: 18 }}>Completion feedback</h3>
+            <div className="setting-item">
+              <label className="sync-toggle-label">
+                <span>Play a sound on check-in</span>
+                <label className="toggle-switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.completionSound !== false}
+                    onChange={e => updateSetting('completionSound', e.target.checked)}
+                    aria-label="Play a sound on check-in"
+                    data-testid="completion-sound-toggle"
+                  />
+                  <span className="toggle-slider"></span>
+                </label>
+              </label>
+              <p className="setting-note">
+                A short chime and a little pop animation every time a habit is checked off.
+              </p>
+            </div>
+
             <h3 style={{ marginTop: 18 }}>Motivational nudges</h3>
             <p className="setting-note">
               An extra message a while AFTER a habit’s due time — fired only while it is still
@@ -311,6 +353,23 @@ function Settings({ data, onSave, dataFile, conflicts, onBackupNow, onOpenFolder
                 <option value={0}>Sunday</option>
               </select>
               <p className="setting-note">Used by streak and weekly-goal math.</p>
+            </div>
+            <div className="setting-item">
+              <label htmlFor="day-end-time">Day Ends At</label>
+              <input
+                id="day-end-time"
+                type="time"
+                value={resolveDayEndTime(settings)}
+                onChange={e => updateSetting('dayEndTime', e.target.value || DEFAULT_DAY_END_TIME)}
+                aria-label="Day ends at"
+                data-testid="day-end-time"
+              />
+              <p className="setting-note">
+                The moment one day rolls into the next. With the default {DEFAULT_DAY_END_TIME} a
+                00:45 check-in still counts for the evening that just ended — set 00:00 for a
+                classic midnight rollover. Applies to check-ins, the Today page and reminders,
+                on Windows and Android alike.
+              </p>
             </div>
           </div>
         )}

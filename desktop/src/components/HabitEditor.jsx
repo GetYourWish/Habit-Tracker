@@ -5,12 +5,18 @@ import {
   describeFrequency,
   generateId,
   resolveTimesOfDay,
+  habitWeekdays,
+  weekdaysPinnable,
+  readingConfigOf,
   WORKOUT_TEMPLATES,
   workoutPackOf,
   MAX_EXERCISES,
+  MAX_BOOK_TITLE_LEN,
   resolveNudgeDelay,
   NUDGE_DELAY_OPTIONS,
-  NUDGE_MAX_MESSAGE_LEN
+  NUDGE_MAX_MESSAGE_LEN,
+  NUDGE_MAX_MESSAGES,
+  REMINDER_MAX_MESSAGE_LEN
 } from '@habit-tracker/core'
 import { EMOJI_CATEGORIES, ALL_EMOJIS, searchEmojis } from './emojiCatalog'
 
@@ -50,6 +56,11 @@ const SLOT_OPTIONS = [
   ...TIME_OF_DAY_SLOTS.map(s => ({ key: s.key, label: s.label, icon: s.icon, color: s.color })),
   { key: null, label: 'Anytime', icon: '⏰', color: '#94a3b8' }
 ]
+
+// Weekday picker (request 2026-12-08: "ability to pick specific weekdays of
+// the week"). 0 = Sunday … 6 = Saturday, matching core habit.weekdays.
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MAX_DESCRIPTION_LEN = 280
 
 // The catalogue the editor works with: the file's own list when it exists,
 // otherwise the system set — and ALWAYS id-bearing (stable synthetic ids for
@@ -121,6 +132,12 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
   const [categoryId, setCategoryId] = useState(initial.categoryId || '')
   const [frequencyId, setFrequencyId] = useState(initialFreq ? initialFreq.id : '')
   const [perDay, setPerDay] = useState(initialPerDay)
+  // v1.4.0 (2026-12-08): free-form habit description shown on the Today rows.
+  const [description, setDescription] = useState(
+    typeof initial.description === 'string' ? initial.description : ''
+  )
+  // v1.4.0: the per-habit weekday pin (null = follow the cadence as-is).
+  const [weekdays, setWeekdays] = useState(() => habitWeekdays(initial))
   const [slots, setSlots] = useState(() => {
     if (initialSlots.length) {
       const out = initialSlots.slice(0, initialPerDay)
@@ -130,6 +147,20 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
     return initialPerDay > 1 ? suggestSlots(initialPerDay) : [null]
   })
   const [emojiOpen, setEmojiOpen] = useState(false)
+
+  // --- v1.4.0: reading habit (book title + pages slider) state ---
+  const initialReading = readingConfigOf(initial)
+  const [readingOn, setReadingOn] = useState(Boolean(initialReading))
+  const [bookTitle, setBookTitle] = useState(initialReading ? initialReading.bookTitle : '')
+  const [dailyPages, setDailyPages] = useState(
+    initialReading && initialReading.dailyPages ? String(initialReading.dailyPages) : '20'
+  )
+
+  // --- v1.4.0: notification click action (open a specific file) state ---
+  const [openFile, setOpenFile] = useState(() => {
+    const a = initial.notificationAction
+    return a && typeof a.openFile === 'string' ? a.openFile : ''
+  })
 
   // --- v1.2.0: workout pack + reminder + motivational nudge state ---
   const initialPack = workoutPackOf(initial)
@@ -142,6 +173,10 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
     const t = initial.reminder && initial.reminder.time
     return typeof t === 'string' && /^\d{1,2}:\d{2}$/.test(t) ? t : '09:00'
   })
+  // v1.4.0: the habit's own reminder body (overrides the global default).
+  const [reminderMessage, setReminderMessage] = useState(
+    initial.reminder && typeof initial.reminder.message === 'string' ? initial.reminder.message : ''
+  )
   // The AFTER-the-due-time motivational message.
   const [nudgeOn, setNudgeOn] = useState(Boolean(initial.nudge && initial.nudge.enabled))
   const [nudgeDelay, setNudgeDelay] = useState(() => {
@@ -149,9 +184,16 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
     if (Number.isFinite(own) && own >= 1) return Math.min(240, Math.max(5, Math.round(own)))
     return resolveNudgeDelay({}, data)
   })
-  const [nudgeText, setNudgeText] = useState(
-    initial.nudge && typeof initial.nudge.message === 'string' ? initial.nudge.message : ''
-  )
+  // v1.4.0: the message POOL — one per line, picked per day (request: "a
+  // different nudge notification of choice rather than the same thing").
+  const [nudgeText, setNudgeText] = useState(() => {
+    const n = initial.nudge
+    if (!n || typeof n !== 'object') return ''
+    if (Array.isArray(n.messages) && n.messages.length) {
+      return n.messages.filter(m => typeof m === 'string' && m.trim()).join('\n')
+    }
+    return typeof n.message === 'string' ? n.message : ''
+  })
 
   const frequency = freqById[frequencyId] || null
   const categories = (data.categories || []).filter(c => !c.archived)
@@ -186,6 +228,23 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
 
   const setSlotAt = (i, key) => {
     setSlots(prev => prev.map((s, idx) => (idx === i ? key : s)))
+  }
+
+  // Weekday pin toggling; a full week = no pin (identical to the cadence).
+  const toggleWeekday = (d) => {
+    setWeekdays(prev => {
+      const cur = prev || []
+      const next = cur.includes(d) ? cur.filter(x => x !== d) : [...cur, d].sort((a, b) => a - b)
+      return next.length >= 7 || next.length === 0 ? null : next
+    })
+  }
+
+  const browseOpenFile = async () => {
+    if (typeof window.api?.chooseNotificationFile !== 'function') return
+    try {
+      const result = await window.api.chooseNotificationFile()
+      if (result && result.ok && result.path) setOpenFile(result.path)
+    } catch (e) { /* dialog cancelled / unavailable — keep the current value */ }
   }
 
   // --- v1.2.0 handlers: template apply + pack editing ---
@@ -251,6 +310,11 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
       color,
       categoryId: categoryId || null,
       frequencyId: frequency.id,
+      // v1.4.0: description (empty string clears it — the edit path below
+      // deletes the key so both apps write the same shape).
+      description: description.trim().slice(0, MAX_DESCRIPTION_LEN) || null,
+      // v1.4.0: the weekday pin — null = follow the cadence as-is.
+      weekdays: weekdays && weekdays.length ? weekdays.slice() : null,
       // Preserve the archived state on edit: saving an edit to an ARCHIVED
       // habit used to silently resurrect it onto the Today page. Restoring
       // is the explicit Archive/Restore button's job, not a side effect of
@@ -261,22 +325,46 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
     else delete habitFields.timesPerDay
     if (timesOfDay) habitFields.timesOfDay = timesOfDay
     // v1.2.0 — the reminder preference (same shape the Android editor
-    // writes; kept even when off so re-enabling retains the time).
+    // writes; kept even when off so re-enabling retains the time). v1.4.0
+    // adds the habit's own reminder body (empty = the global default).
     habitFields.reminder = { enabled: reminderOn, time: reminderTime }
+    const rMsg = reminderMessage.trim().slice(0, REMINDER_MAX_MESSAGE_LEN)
+    if (rMsg) habitFields.reminder.message = rMsg
     // v1.2.0 — the workout pack; null clears it (the edit path deletes the
     // key below, exactly like timesPerDay/timesOfDay).
     const packList = cleanPackExercises()
     habitFields.workout = workoutOn && packList.length ? { exercises: packList } : null
     // v1.2.0 — the motivational nudge: written when enabled OR when the
     // habit already carried one (off keeps delay + message for later).
+    // v1.4.0 — the message may be a POOL (one per line), picked per day.
     if (nudgeOn || (initial.nudge && typeof initial.nudge === 'object')) {
       const nudge = { enabled: nudgeOn, delayMinutes: nudgeDelay }
-      const msg = nudgeText.trim().slice(0, NUDGE_MAX_MESSAGE_LEN)
-      if (msg) nudge.message = msg
+      const pool = nudgeText
+        .split('\n')
+        .map(s => s.trim().slice(0, NUDGE_MAX_MESSAGE_LEN))
+        .filter(Boolean)
+        .slice(0, NUDGE_MAX_MESSAGES)
+      if (pool.length) nudge.messages = pool
       habitFields.nudge = nudge
     } else {
       habitFields.nudge = null
     }
+    // v1.4.0 — reading habit config (book title + daily pages goal).
+    const book = bookTitle.trim().slice(0, MAX_BOOK_TITLE_LEN)
+    const rawPages = Math.floor(Number(dailyPages))
+    const pagesGoal = Number.isFinite(rawPages) && rawPages >= 1 ? Math.min(200, rawPages) : null
+    if (readingOn && (book || pagesGoal)) {
+      const reading = {}
+      if (book) reading.bookTitle = book
+      if (pagesGoal) reading.dailyPages = pagesGoal
+      habitFields.reading = reading
+    } else {
+      habitFields.reading = null
+    }
+    // v1.4.0 — the notification click action: open this file when the
+    // habit's reminder toast is clicked.
+    const cleanOpenFile = openFile.trim()
+    habitFields.notificationAction = cleanOpenFile ? { openFile: cleanOpenFile } : null
 
     let habits
     let board
@@ -302,6 +390,15 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
         else delete next.workout
         if (habitFields.nudge && typeof habitFields.nudge === 'object') next.nudge = { ...habitFields.nudge }
         else delete next.nudge
+        // v1.4.0: same null-clears semantics for the new fields.
+        if (habitFields.description) next.description = habitFields.description
+        else delete next.description
+        if (habitFields.weekdays) next.weekdays = habitFields.weekdays.slice()
+        else delete next.weekdays
+        if (habitFields.reading && typeof habitFields.reading === 'object') next.reading = { ...habitFields.reading }
+        else delete next.reading
+        if (habitFields.notificationAction) next.notificationAction = { ...habitFields.notificationAction }
+        else delete next.notificationAction
         return next
       })
       board = data.board || []
@@ -322,6 +419,17 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
       } else {
         delete newHabit.nudge
       }
+      // v1.4.0 create path: same null-drops for the new fields (mobile
+      // createHabit parity — empty values never land in habit.json).
+      if (!newHabit.description) delete newHabit.description
+      if (!newHabit.weekdays) delete newHabit.weekdays
+      if (newHabit.reading && typeof newHabit.reading === 'object') {
+        newHabit.reading = { ...newHabit.reading }
+      } else {
+        delete newHabit.reading
+      }
+      if (newHabit.notificationAction) newHabit.notificationAction = { ...newHabit.notificationAction }
+      else delete newHabit.notificationAction
       habits = [...(data.habits || []), newHabit]
       board = [...(data.board || []), { type: 'habit', habitId: newHabit.id }]
     }
@@ -405,6 +513,20 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
           />
         </div>
 
+        {/* v1.4.0 — habit description (request 2026-12-08) */}
+        <div className="editor-field">
+          <label className="editor-label" htmlFor="habit-description">Description <small>(optional)</small></label>
+          <input
+            id="habit-description"
+            className="editor-input"
+            value={description}
+            onChange={e => setDescription(e.target.value)}
+            placeholder="e.g. 20 focused minutes before bed — no phone"
+            maxLength={MAX_DESCRIPTION_LEN}
+            data-testid="habit-description-input"
+          />
+        </div>
+
         <div className="editor-field">
           <label className="editor-label">Color</label>
           <div className="color-row">
@@ -464,6 +586,37 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
             once, twice or six times a day.
           </p>
         </div>
+
+        {/* v1.4.0 — the weekday picker (request 2026-12-08): pin this habit
+            to specific days of the week, on top of the cadence above. A
+            daily habit pinned to Mon/Wed/Fri is simply a Mon/Wed/Fri habit. */}
+        {weekdaysPinnable(frequency) && (
+          <div className="editor-field" data-testid="weekday-picker">
+            <label className="editor-label">Only on specific weekdays? <small>(optional)</small></label>
+            <div className="weekday-row">
+              {WEEKDAY_NAMES.map((name, d) => {
+                const picked = Boolean(weekdays && weekdays.includes(d))
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`weekday-chip ${picked ? 'picked' : ''}`}
+                    onClick={() => toggleWeekday(d)}
+                    aria-pressed={picked}
+                    aria-label={`${picked ? 'Remove' : 'Add'} ${name}`}
+                  >
+                    {name}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="editor-hint">
+              {weekdays
+                ? `Due only on ${weekdays.map(d => WEEKDAY_NAMES[d]).join(' · ')} — pick all seven (or none) to follow the cadence above.`
+                : 'Leave untouched and the cadence decides. Pick days to restrict this habit to them — great for “Mon · Wed · Fri” routines.'}
+            </p>
+          </div>
+        )}
 
         <div className="editor-field">
           <label className="editor-label" id="perday-label">Times per day</label>
@@ -557,10 +710,56 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
           )}
         </div>
 
+        {/* --- v1.4.0 reading habit (book title + pages slider) --- */}
+        <div className="editor-field">
+          <label className="editor-label">Reading</label>
+          <label className="setting-item" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              checked={readingOn}
+              onChange={e => setReadingOn(e.target.checked)}
+              aria-label="Track reading with a pages slider"
+            />
+            <span>Track reading — a 📖 button with a pages slider &amp; the book title</span>
+          </label>
+          {readingOn && (
+            <div>
+              <input
+                className="editor-input"
+                style={{ marginBottom: 6 }}
+                value={bookTitle}
+                onChange={e => setBookTitle(e.target.value)}
+                placeholder="Book title (e.g. Deep Work — stored with every session, ready for reports)"
+                maxLength={MAX_BOOK_TITLE_LEN}
+                aria-label="Book title"
+                data-testid="book-title-input"
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <label htmlFor="daily-pages" style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Daily page goal</label>
+                <input
+                  id="daily-pages"
+                  className="editor-input"
+                  style={{ width: 90 }}
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={dailyPages}
+                  onChange={e => setDailyPages(e.target.value)}
+                  aria-label="Daily pages goal"
+                />
+              </div>
+              <p className="editor-hint" style={{ marginTop: 6 }}>
+                Checking in opens a slider pre-filled from your last session; the book title rides
+                into every log so future reports can group your reading by book.
+              </p>
+            </div>
+          )}
+        </div>
+
         {/* --- v1.2.0 reminder + motivational nudge (Android parity) --- */}
         <div className="editor-field">
           <label className="editor-label">Reminder &amp; nudge</label>
-          <label className="setting-item" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+          <div className="setting-item" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
             <input
               type="checkbox"
               checked={reminderOn}
@@ -568,16 +767,48 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
               aria-label="Remind me on due days"
             />
             <span>Remind me on due days</span>
-            {reminderOn && (
+          </div>
+          {reminderOn && (
+            <div style={{ marginTop: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                <span style={{ fontSize: '0.9rem' }}>at</span>
+                <input
+                  type="time"
+                  value={reminderTime}
+                  onChange={e => setReminderTime(e.target.value || '09:00')}
+                  aria-label="Reminder time"
+                />
+              </div>
               <input
-                type="time"
-                value={reminderTime}
-                onChange={e => setReminderTime(e.target.value || '09:00')}
-                aria-label="Reminder time"
-                style={{ marginLeft: 8 }}
+                className="editor-input"
+                style={{ marginBottom: 6 }}
+                value={reminderMessage}
+                onChange={e => setReminderMessage(e.target.value)}
+                placeholder="Custom reminder message (leave empty for the default from Settings)"
+                maxLength={REMINDER_MAX_MESSAGE_LEN}
+                aria-label="Custom reminder message"
+                data-testid="reminder-message-input"
               />
-            )}
-          </label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                <input
+                  className="editor-input"
+                  style={{ flex: 1 }}
+                  value={openFile}
+                  onChange={e => setOpenFile(e.target.value)}
+                  placeholder="When the notification is clicked, open this file (optional)"
+                  aria-label="File to open when the notification is clicked"
+                  data-testid="open-file-input"
+                />
+                <button type="button" className="btn-soft" onClick={browseOpenFile} aria-label="Browse for a file to open on notification click">
+                  Browse…
+                </button>
+              </div>
+              <p className="editor-hint" style={{ marginTop: 0 }}>
+                With a file picked, clicking this habit’s notification opens THAT FILE instead of
+                just opening the app — e.g. the book chapter, the workout sheet, the journal page.
+              </p>
+            </div>
+          )}
           <p className="editor-hint" style={{ marginTop: 0, marginBottom: 8 }}>
             Reminders fire on the Android app (and as desktop notifications while this app is open) — plain local notifications, never the internet.
           </p>
@@ -606,17 +837,20 @@ export default function HabitEditor({ data, onSave, onClose, habit = null, onArc
                   </button>
                 ))}
               </div>
-              <input
+              <textarea
                 className="editor-input"
+                rows={3}
                 value={nudgeText}
                 onChange={e => setNudgeText(e.target.value)}
-                placeholder="Custom motivational message (leave empty for a built-in one)"
-                maxLength={NUDGE_MAX_MESSAGE_LEN}
-                aria-label="Custom nudge message"
+                placeholder={'Your nudge messages — one per line, a different one shows each time\n(e.g. “One page counts.”\n“Future you is watching.”)'}
+                maxLength={NUDGE_MAX_MESSAGE_LEN * NUDGE_MAX_MESSAGES + NUDGE_MAX_MESSAGES}
+                aria-label="Custom nudge messages (one per line)"
+                data-testid="nudge-messages-input"
               />
               <p className="editor-hint" style={{ marginTop: 6 }}>
                 Fires {nudgeDelay} minutes after the habit’s due time, only on due days and only while it is still
-                unchecked — checking it off cancels today’s nudge. Works with or without the reminder.
+                unchecked — checking it off cancels today’s nudge. Multiple lines become a message pool: a
+                different one of yours is picked each day (leave empty for built-in motivation).
               </p>
             </div>
           )}

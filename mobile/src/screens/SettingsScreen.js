@@ -5,7 +5,7 @@
 // write, so settings edits sync to the desktop like any other mutation.
 
 import React, { useState } from 'react'
-import { View, Text, ScrollView, Switch, Pressable, Share, Linking } from 'react-native'
+import { View, Text, TextInput, ScrollView, Switch, Pressable, Share, Linking } from 'react-native'
 import { MaterialCommunityIcons as Icon } from '@expo/vector-icons'
 import { TopAppBar, GlassCard, SettingsRow, Segmented, Snackbar, TimeField } from '../components/ui.js'
 import { updateSettings } from '../actions.js'
@@ -14,7 +14,7 @@ import {
   requestReminderPermission,
   getReminderPermission
 } from '../notifications/reminders.js'
-import { notificationSettings, DEFAULT_SETTINGS_NOTIFICATIONS, NUDGE_DELAY_OPTIONS } from '../notifications/plan.js'
+import { notificationSettings, DEFAULT_SETTINGS_NOTIFICATIONS, DEFAULT_REMINDER_MESSAGE, NUDGE_DELAY_OPTIONS, REMINDER_MAX_MESSAGE_LEN, resolveDayEndTime, DEFAULT_DAY_END_TIME } from '../notifications/plan.js'
 import { SPACING, TYPE, ACCENTS } from '../theme.js'
 import appJson from '../../app.json'
 
@@ -133,6 +133,40 @@ export function SettingsScreen({
           now
         )
       )
+      .catch(() => setSnack('Could not save the setting'))
+  }
+
+  // v1.4.0 (request 2026-12-08): the DEFAULT body every reminder shows
+  // when the time is up (per-habit overrides live in the habit editor).
+  const setDefaultReminderMessage = value => {
+    store
+      .mutate((d, now) =>
+        updateSettings(
+          d,
+          {
+            notifications: {
+              ...DEFAULT_SETTINGS_NOTIFICATIONS,
+              ...(d.settings && d.settings.notifications),
+              reminderMessage: value
+            }
+          },
+          now
+        )
+      )
+      .catch(() => setSnack('Could not save the setting'))
+  }
+
+  // v1.4.0: the configurable DAY-END TIME (default 02:00) and the
+  // completion sound toggle.
+  const setDayEndTime = value => {
+    store
+      .mutate((d, now) => updateSettings(d, { dayEndTime: value }, now))
+      .catch(() => setSnack('Could not save the setting'))
+  }
+
+  const setCompletionSound = value => {
+    store
+      .mutate((d, now) => updateSettings(d, { completionSound: value }, now))
       .catch(() => setSnack('Could not save the setting'))
   }
 
@@ -337,6 +371,35 @@ export function SettingsScreen({
           </View>
           <SettingsRow
             theme={theme}
+            icon="message-text-outline"
+            label="Default reminder message"
+            hint="The text every reminder shows when the time is up"
+          />
+          <View style={{ marginTop: -8, marginBottom: SPACING.sm }}>
+            <TextInput
+              style={{
+                borderWidth: 1,
+                borderColor: theme.border,
+                borderRadius: 10,
+                paddingHorizontal: SPACING.md,
+                paddingVertical: 9,
+                color: theme.textPrimary,
+                fontSize: 14,
+                backgroundColor: theme.bgSecondary
+              }}
+              value={notif.reminderMessage === DEFAULT_REMINDER_MESSAGE ? '' : notif.reminderMessage}
+              onChangeText={setDefaultReminderMessage}
+              placeholder={DEFAULT_REMINDER_MESSAGE}
+              placeholderTextColor={theme.textMuted}
+              maxLength={REMINDER_MAX_MESSAGE_LEN}
+              accessibilityLabel="Default reminder message"
+            />
+            <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 4 }}>
+              Habits can carry their own message from their editor. Leave empty for the built-in default.
+            </Text>
+          </View>
+          <SettingsRow
+            theme={theme}
             icon="send-outline"
             label="Send a test reminder"
             hint="Check that reminders look and sound right"
@@ -409,6 +472,29 @@ export function SettingsScreen({
           />
         </SectionCard>
 
+        {/* ---- Completion feedback (v1.4.0) ---- */}
+        <SectionCard theme={theme} title="Completion feedback">
+          <Text style={{ color: theme.textSecondary, ...TYPE.caption, marginBottom: SPACING.sm }}>
+            A short chime and a little pop animation every time a habit is checked off —
+            alongside the existing haptic tick.
+          </Text>
+          <SettingsRow
+            theme={theme}
+            icon="music-note-outline"
+            label="Play a sound on check-in"
+            hint="A tiny bundled chime — fully offline"
+            control={
+              <Switch
+                value={settings.completionSound !== false}
+                onValueChange={setCompletionSound}
+                trackColor={{ true: theme.flowState, false: theme.rowFillSelected }}
+                thumbColor="#ffffff"
+                accessibilityLabel="Play a sound on check-in"
+              />
+            }
+          />
+        </SectionCard>
+
         {/* ---- Appearance ---- */}
         <SectionCard theme={theme} title="Appearance">
           <Text style={{ color: theme.textSecondary, ...TYPE.caption, marginBottom: SPACING.sm }}>
@@ -442,6 +528,27 @@ export function SettingsScreen({
             onChange={setWeekStart}
             accessibilityLabel="Week starts on"
           />
+          <View style={{ marginTop: SPACING.md }}>
+            <SettingsRow
+              theme={theme}
+              icon="weather-sunset-down"
+              label="Day ends at"
+              hint="Late-night check-ins still count for the day that just ended"
+            />
+            <View style={{ alignItems: 'flex-start', marginTop: -6 }}>
+              <TimeField
+                theme={theme}
+                value={resolveDayEndTime(settings)}
+                onChange={setDayEndTime}
+                accessibilityLabel="Day ends at"
+              />
+            </View>
+            <Text style={{ color: theme.textMuted, ...TYPE.caption, marginTop: 4 }}>
+              With the default {DEFAULT_DAY_END_TIME} a 00:45 check-in still counts for the evening that just
+              ended — set 00:00 for a classic midnight rollover. Applies to check-ins, the Today
+              screen and reminders, on Android and Windows alike.
+            </Text>
+          </View>
         </SectionCard>
 
         {/* ---- About ---- */}

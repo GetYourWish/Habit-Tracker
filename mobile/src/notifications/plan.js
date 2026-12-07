@@ -14,9 +14,13 @@
 //
 // v1.2.0 additions beyond the original module: the NUDGE system —
 // motivational messages that fire AFTER the due moment when a habit is
-// still unchecked (habit.nudge = { enabled, delayMinutes?, message? },
+// still unchecked (habit.nudge = { enabled, delayMinutes?, messages? },
 // settings.notifications.nudgeEnabled / nudgeDelayMinutes). See
 // core/src/reminderplan.js for the full data model and rules.
+//
+// v1.4.0 additions (2026-12-08): the customizable reminder body
+// (DEFAULT_REMINDER_MESSAGE / habit.reminder.message) and the day-end
+// helpers (resolveDayEndTime / DEFAULT_DAY_END_TIME from core/dayend.js).
 
 export {
   SLOT_REMINDER_TIMES,
@@ -28,7 +32,10 @@ export {
   NUDGE_MIN_DELAY,
   NUDGE_MAX_DELAY,
   NUDGE_MAX_MESSAGE_LEN,
+  NUDGE_MAX_MESSAGES,
   DEFAULT_NUDGE_MESSAGES,
+  DEFAULT_REMINDER_MESSAGE,
+  REMINDER_MAX_MESSAGE_LEN,
   isValidTime,
   parseTime,
   formatTime,
@@ -39,5 +46,7 @@ export {
   nudgeAt,
   nudgeMessage,
   defaultNudgeMessage,
-  computeReminderPlan
+  computeReminderPlan,
+  resolveDayEndTime,
+  DEFAULT_DAY_END_TIME
 } from '@habit-tracker/core'

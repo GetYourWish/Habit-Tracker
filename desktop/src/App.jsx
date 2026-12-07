@@ -87,7 +87,10 @@ function App() {
         const due = dueNotifications(data, new Date(), firedNotificationsRef.current)
         for (const n of due) {
           firedNotificationsRef.current.add(n.id)
-          window.api.showNotification(n.title, n.body).catch(() => {})
+          // v1.4.0: pass the habit's click action through — clicking the
+          // toast opens the chosen local file instead of just focusing us.
+          const clickAction = n.openFile ? { openFile: n.openFile } : undefined
+          window.api.showNotification(n.title, n.body, clickAction).catch(() => {})
         }
       } catch (e) {
         // A notification loop must never take the tracker down.

@@ -708,16 +708,58 @@ ipcMain.handle('set-icon-theme', async (event, iconTheme) => {
 // renderer decides WHAT and WHEN (see src/notifications.js — it plans with
 // the same @habit-tracker/core rules the Android app schedules with);
 // this handler is just the OS display surface.
-ipcMain.handle('show-notification', async (event, { title, body } = {}) => {
+//
+// v1.4.0 (request 2026-12-08): the toast may carry a per-habit CLICK
+// ACTION. `clickAction.openFile` (habit.notificationAction.openFile — a
+// plain local path chosen in the habit editor) makes clicking the toast
+// open that file with its default application instead of just focusing
+// the app. shell.openPath is a LOCAL operation (it asks the OS to open a
+// file) — no network is involved.
+ipcMain.handle('show-notification', async (event, { title, body, clickAction } = {}) => {
   try {
     if (!Notification.isSupported()) return { ok: false, reason: 'unsupported' };
     const cleanTitle = String(title || 'Habit Tracker').slice(0, 120);
     const cleanBody = String(body || '').slice(0, 200);
     const toast = new Notification({ title: cleanTitle, body: cleanBody });
+    toast.on('click', () => {
+      try {
+        const openFile = clickAction && typeof clickAction.openFile === 'string'
+          ? clickAction.openFile
+          : '';
+        if (openFile) {
+          // The habit's chosen file — a local open, nothing more.
+          shell.openPath(openFile).catch?.(() => {});
+        } else if (mainWindow) {
+          // Default action: bring the tracker itself forward.
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      } catch (e) { /* a click handler must never take the app down */ }
+    });
     toast.show();
     return { ok: true };
   } catch (e) {
     return { ok: false, reason: 'failed' };
+  }
+});
+
+// IPC: pick the file a habit's notification should open when clicked
+// (v1.4.0, request 2026-12-08). A plain open-file dialog — the picked path
+// is stored in habit.json (habit.notificationAction.openFile) and opened
+// with shell.openPath when the toast is clicked. Fully local.
+ipcMain.handle('choose-notification-file', async () => {
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Pick the file to open when this habit\u2019s notification is clicked',
+      properties: ['openFile']
+    });
+    if (result.canceled || !result.filePaths || !result.filePaths.length) {
+      return { ok: true, path: null };
+    }
+    return { ok: true, path: result.filePaths[0] };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
   }
 });
 

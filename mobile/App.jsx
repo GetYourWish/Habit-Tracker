@@ -170,6 +170,45 @@ function AppShell() {
   const openEditor = useCallback(habit => setEditorHabit(habit || null), [])
   const closeEditor = useCallback(() => setEditorHabit(undefined), [])
 
+  // --- v1.4.0: notification tap → the habit's editor (request 2026-12-08:
+  // "opening a notification gets to do a specific function or action rather
+  // than just opening the app"). Every reminder/nudge we schedule carries
+  // { habitId } in its data payload (reminders.js); tapping it now opens
+  // THAT habit's editor instead of dumping the user on the Today tab. The
+  // desktop twin opens the habit's chosen FILE (habit.notificationAction.
+  // openFile) — a platform difference in plumbing only: both take you
+  // straight to the habit's action. Fully lazy + failure-tolerant like
+  // every other notifications consumer.
+  useEffect(() => {
+    let subscription = null
+    try {
+      const Notifications = require('expo-notifications')
+      if (Notifications && typeof Notifications.addNotificationResponseReceivedListener === 'function') {
+        subscription = Notifications.addNotificationResponseReceivedListener(response => {
+          try {
+            const habitId = response && response.notification &&
+              response.notification.request && response.notification.request.notification &&
+              response.notification.request.notification.data &&
+              response.notification.request.notification.data.habitId
+            if (!habitId) return
+            const data = readyDataRef.current
+            const habit = data && Array.isArray(data.habits)
+              ? data.habits.find(h => h && h.id === habitId)
+              : null
+            if (habit) setEditorHabit(habit)
+          } catch (e) { /* a tap must never take the app down */ }
+        })
+      }
+    } catch (e) {
+      // expo-notifications unavailable (test env) — no tap handling, that's fine.
+    }
+    return () => {
+      try {
+        subscription && subscription.remove && subscription.remove()
+      } catch (e) { /* ignore */ }
+    }
+  }, [])
+
   // last session recorded a fatal JS error → show it before anything else
   if (crashReport) {
     return (

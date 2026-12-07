@@ -147,7 +147,7 @@ describe('HabitEditor workout + nudge fields (desktop)', () => {
     // enable the nudge with the default delay and a custom message
     fireEvent.click(screen.getByLabelText("Nudge me if it's still unchecked"))
     fireEvent.click(screen.getByLabelText('Nudge after 30 minutes'))
-    fireEvent.change(screen.getByLabelText('Custom nudge message'), { target: { value: 'Go get the bar.' } })
+    fireEvent.change(screen.getByLabelText('Custom nudge messages (one per line)'), { target: { value: 'Go get the bar.' } })
 
     fireEvent.click(screen.getByText('Create habit'))
     expect(onSave).toHaveBeenCalledTimes(1)
@@ -155,7 +155,7 @@ describe('HabitEditor workout + nudge fields (desktop)', () => {
     const h = saved.habits.find(x => x.title === 'Pull workout')
     expect(h).toBeTruthy()
     expect(h.workout).toEqual({ exercises: ['Pull-ups', 'Chin-ups', 'Australian rows', 'Scapular pulls'] })
-    expect(h.nudge).toEqual({ enabled: true, delayMinutes: 30, message: 'Go get the bar.' })
+    expect(h.nudge).toEqual({ enabled: true, delayMinutes: 30, messages: ['Go get the bar.'] })
     expect(h.reminder).toEqual({ enabled: false, time: '09:00' })
   })
 

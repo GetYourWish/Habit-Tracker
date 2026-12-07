@@ -83,7 +83,9 @@ export default [
   },
   {
     // Test files: keep rules-of-hooks ON — a hook violation in a test is
-    // still worth catching.
+    // still worth catching. Node builtins are ALLOWED here (tests are dev
+    // tooling that legitimately reads the filesystem — the offline scan
+    // guards the SHIPPED sources, not the test harness).
     files: ['src/__tests__/**'],
     languageOptions: {
       ecmaVersion: 2023,
@@ -99,7 +101,8 @@ export default [
     },
     rules: {
       'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn'
+      'react-hooks/exhaustive-deps': 'warn',
+      'no-restricted-imports': 'off'
     }
   }
 ]
