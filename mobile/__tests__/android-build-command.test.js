@@ -45,4 +45,57 @@ describe('Android APK build command', () => {
     expect(pkg.scripts['android:prebuild']).toBe('npm run prebuild --workspace @habit-tracker/mobile')
     expect(pkg.scripts['android:apk']).toBe('npm run build:apk --workspace @habit-tracker/mobile')
   })
+
+  test('dependency preflight covers every mobile dependency plus the Gradle-resolved tools', () => {
+    const { requiredRuntimeModules } = require('../scripts/build-android-apk')
+
+    const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf8'))
+    const names = requiredRuntimeModules()
+
+    // every mobile dependency is checked...
+    for (const dep of Object.keys(mobilePkg.dependencies || {})) {
+      expect(names).toContain(dep)
+    }
+    // ...plus the two hoisted tools android/app/build.gradle resolves through node
+    expect(names).toContain('@expo/cli')
+    expect(names).toContain('hermes-compiler')
+    // and nothing duplicated
+    expect(new Set(names).size).toBe(names.length)
+  })
+
+  test('findMissingModules detects stale node_modules (the 2026-12-08 build failure)', () => {
+    const { findMissingModules } = require('../scripts/build-android-apk')
+    const os = require('os')
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-'))
+    try {
+      // a node_modules with expo-av present but react-native missing
+      const local = path.join(tmp, 'node_modules')
+      fs.mkdirSync(path.join(local, 'expo-av'), { recursive: true })
+      fs.mkdirSync(path.join(local, '@scope'), { recursive: true })
+      fs.mkdirSync(path.join(local, '@scope', 'pkg'), { recursive: true })
+
+      expect(findMissingModules(['expo-av', 'react-native'], [local])).toEqual(['react-native'])
+      // scoped packages resolve through their nested directory
+      expect(findMissingModules(['@scope/pkg'], [local])).toEqual([])
+      // a second search path is consulted before declaring a package missing
+      const second = path.join(tmp, 'root-node-modules')
+      fs.mkdirSync(path.join(second, 'react-native'), { recursive: true })
+      expect(findMissingModules(['react-native'], [local, second])).toEqual([])
+      expect(findMissingModules(['nope'], [local, second])).toEqual(['nope'])
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('preflight passes on the real, freshly-installed monorepo', () => {
+    const { findMissingModules, requiredRuntimeModules, moduleSearchPaths } =
+      require('../scripts/build-android-apk')
+
+    expect(moduleSearchPaths()).toEqual([
+      path.join(mobileRoot, 'node_modules'),
+      path.join(repoRoot, 'node_modules')
+    ])
+    expect(findMissingModules(requiredRuntimeModules(), moduleSearchPaths())).toEqual([])
+  })
 })
