@@ -23,6 +23,16 @@
 // (downloaded and inspected 2026-10-23) — if a dependency upgrade brings
 // a new permission or component in, this test fails until the blocklist
 // is extended.
+//
+// Audio round (2026-12-09): the v1.4.0 completion chime ran on expo-av,
+// whose withAV plugin wrote RECORD_AUDIO + MODIFY_AUDIO_SETTINGS into the
+// MAIN manifest at prebuild time (a privacy leak AND the package behind
+// the v1.4.0 crash-on-open — see the expo-audio swap commit). expo-av is
+// removed entirely; its replacement expo-audio is NOT registered as a
+// config plugin, so its withAudio (RECORD_AUDIO, FOREGROUND_SERVICE_*,
+// media services) never runs — but expo-audio's own AAR still declares
+// MODIFY_AUDIO_SETTINGS at merge time, so AUDIO_PERMISSIONS joins the
+// blocklists and the ground-truth table gains the expo-audio AAR entry.
 
 const fs = require('fs')
 const os = require('os')
@@ -46,6 +56,7 @@ const {
   ATTRIBUTION_PERMISSIONS,
   BADGE_PERMISSIONS,
   LEGACY_TEMPLATE_PERMISSIONS,
+  AUDIO_PERMISSIONS,
   COMPONENTS_TO_REMOVE,
   FCM_SERVICE_FQCN,
   FIREBASE_META_KEYS,
@@ -210,6 +221,13 @@ const AAR_GROUND_TRUTH = [
     components: []
   },
   {
+    artifact: 'expo-audio (source manifest, v1.4.0 crash fix)',
+    permissions: [
+      'android.permission.MODIFY_AUDIO_SETTINGS'
+    ],
+    components: []
+  },
+  {
     artifact: 'expo-notifications (source manifest)',
     permissions: [
       'android.permission.POST_NOTIFICATIONS', // kept deliberately
@@ -278,13 +296,21 @@ describe('with-offline-manifest plugin', () => {
       expect(new Set(BADGE_PERMISSIONS).size).toBe(16) // no duplicates
     })
 
+    test('blocks the audio-input family the v1.4.0 chime leaked (audio round 2026-12-09)', () => {
+      expect(AUDIO_PERMISSIONS).toEqual([
+        'android.permission.RECORD_AUDIO',
+        'android.permission.MODIFY_AUDIO_SETTINGS'
+      ])
+    })
+
     test('flattens the groups with no duplicates and no allowlist collisions', () => {
       expect(PERMISSIONS_TO_REMOVE).toHaveLength(
         NETWORK_PERMISSIONS.length +
           PUSH_PERMISSIONS.length +
           ATTRIBUTION_PERMISSIONS.length +
           BADGE_PERMISSIONS.length +
-          LEGACY_TEMPLATE_PERMISSIONS.length
+          LEGACY_TEMPLATE_PERMISSIONS.length +
+          AUDIO_PERMISSIONS.length
       )
       expect(new Set(PERMISSIONS_TO_REMOVE).size).toBe(PERMISSIONS_TO_REMOVE.length)
       for (const allowed of ALLOWED_PERMISSIONS) {
@@ -403,7 +429,7 @@ describe('with-offline-manifest plugin', () => {
       expect(vibrateLines[0]).toContain('<uses-permission')
     })
 
-    test('emits exactly one remove marker per blocked permission (28)', () => {
+    test('emits exactly one remove marker per blocked permission (30)', () => {
       for (const p of PERMISSIONS_TO_REMOVE) {
         expect(patched).toContain('<uses-permission android:name="' + p + '" tools:node="remove"/>')
         const occurrences = patched.split('"' + p + '"').length - 1
@@ -419,6 +445,28 @@ describe('with-offline-manifest plugin', () => {
       expect(patched).toContain(
         '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove"/>'
       )
+    })
+
+    // The audio round regression: feed stage A the EXACT prebuilt-manifest
+    // shape expo-av's withAV plugin used to produce — the two microphone
+    // permissions as plain, alphabetically-ordered declarations (MODIFY_
+    // AUDIO_SETTINGS sorts before RECORD_AUDIO after the androidManifest
+    // chain's re-serialization). Both must come out as remove markers, so
+    // neither can survive into the merged APK even if an audio plugin
+    // sneaks them into the main manifest again.
+    test('audio permissions cannot come back: expo-av main-manifest shape is fully replaced (audio round)', () => {
+      const expoAvShape = RAW_TEMPLATE_MANIFEST.replace(
+        /(<manifest[^>]*>)/,
+        '$1\n\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>'
+      )
+      const fixed = patchMainManifest(expoAvShape)
+      for (const p of AUDIO_PERMISSIONS) {
+        const occurrences = fixed.split('"' + p + '"').length - 1
+        expect({ p, occurrences }).toEqual({ p, occurrences: 1 }) // the marker only
+        expect(fixed).toContain('<uses-permission android:name="' + p + '" tools:node="remove"/>')
+      }
+      // and idempotent, like every other stage-A transformation
+      expect(patchMainManifest(fixed)).toBe(fixed)
     })
 
     test('declares the exact-alarm pair + VIBRATE in main (reminders work in debug installs too)', () => {
