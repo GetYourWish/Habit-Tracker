@@ -370,7 +370,7 @@ function stripRemoveMarker(contents, permission) {
  * untouched — visibility is not network.
  */
 function stripHttpsQueriesBlock(contents) {
-  return contents.replace(/[ \\t]*<queries>[\\s\\S]*?<\/queries>[ \\t]*(?:\\r?\\n)?/g, block =>
+  return contents.replace(/[ \t]*<queries>[\s\S]*?<\/queries>[ \t]*(?:\r?\n)?/g, block =>
     block.includes('android:scheme="https"') ? '' : block
   );
 }
