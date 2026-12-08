@@ -200,6 +200,26 @@ const LEGACY_TEMPLATE_PERMISSIONS = [
   'android.permission.WRITE_EXTERNAL_STORAGE'
 ];
 
+// Audio-input permissions — the v1.4.0 leak class. The completion chime
+// only PLAYS a bundled WAV; playback of a local asset needs NO audio
+// permission at all (the system routes it through the normal media volume
+// stream), and the app never records. Ground truth (2026-12-09):
+//   - expo-av@16.0.8 leaked BOTH permissions at PREBUILD time (its
+//     withAV plugin wrote them straight into the MAIN manifest) — that
+//     package is now removed entirely (see the expo-audio swap);
+//   - its replacement expo-audio@57.0.5 is NOT registered as a config
+//     plugin (app.json lists none of it), so withAudio never runs — its
+//     RECORD_AUDIO / FOREGROUND_SERVICE_* declarations never happen;
+//   - but expo-audio's own library AAR still declares
+//     MODIFY_AUDIO_SETTINGS at gradle manifest-merge time, which only a
+//     tools:node="remove" marker can fight. RECORD_AUDIO is blocked too:
+//     defensive against any future audio library adding it (a marker for
+//     an absent permission is a harmless merge-time no-op).
+const AUDIO_PERMISSIONS = [
+  'android.permission.RECORD_AUDIO',
+  'android.permission.MODIFY_AUDIO_SETTINGS'
+];
+
 // Every permission removed from EVERY variant. Direct declarations are
 // deleted from the main manifest and tools:node="remove" markers are added
 // so library contributions cannot re-introduce them at merge time.
@@ -208,7 +228,8 @@ const PERMISSIONS_TO_REMOVE = [
   ...PUSH_PERMISSIONS,
   ...ATTRIBUTION_PERMISSIONS,
   ...BADGE_PERMISSIONS,
-  ...LEGACY_TEMPLATE_PERMISSIONS
+  ...LEGACY_TEMPLATE_PERMISSIONS,
+  ...AUDIO_PERMISSIONS
 ];
 
 // Exact-alarm permissions DECLARED in the main manifest for the local
@@ -349,7 +370,7 @@ function stripRemoveMarker(contents, permission) {
  * untouched — visibility is not network.
  */
 function stripHttpsQueriesBlock(contents) {
-  return contents.replace(/[ \t]*<queries>[\s\S]*?<\/queries>[ \t]*(?:\r?\n)?/g, block =>
+  return contents.replace(/[ \\t]*<queries>[\\s\\S]*?<\/queries>[ \\t]*(?:\\r?\\n)?/g, block =>
     block.includes('android:scheme="https"') ? '' : block
   );
 }
@@ -673,6 +694,7 @@ module.exports.PUSH_PERMISSIONS = PUSH_PERMISSIONS;
 module.exports.ATTRIBUTION_PERMISSIONS = ATTRIBUTION_PERMISSIONS;
 module.exports.BADGE_PERMISSIONS = BADGE_PERMISSIONS;
 module.exports.LEGACY_TEMPLATE_PERMISSIONS = LEGACY_TEMPLATE_PERMISSIONS;
+module.exports.AUDIO_PERMISSIONS = AUDIO_PERMISSIONS;
 module.exports.COMPONENTS_TO_REMOVE = COMPONENTS_TO_REMOVE;
 module.exports.FCM_SERVICE_FQCN = FCM_SERVICE_FQCN;
 module.exports.FIREBASE_META_KEYS = FIREBASE_META_KEYS;
