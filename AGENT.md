@@ -27,7 +27,7 @@ unless the user explicitly says it applies to one platform only.**
   **both** clients on the next write and in their healing paths.
 - If a request adds a UI feature (popup, sheet, sound, animation, slider,
   postpone button), port it to both UIs in the same change set.
-- Pure presentation plumbing (WebAudio chime vs expo-av + bundled asset,
+- Pure presentation plumbing (WebAudio chime vs expo-audio + bundled asset,
   CSS pop vs Animated.spring) may differ where the platforms provide no
   shared primitive — but the user-visible behavior ("a sound plays, the
   check pops") and any data written must be identical.
@@ -55,8 +55,12 @@ be identical:
   opens that habit's editor — both take you straight to the habit's
   action, and both carry `habitId` in the payload.
 - The completion chime is synthesized with the Web Audio API on desktop
-  and played from a bundled WAV via expo-av on Android — local only on
-  both, no network surface.
+  and played from a bundled WAV via expo-audio on Android — local only on
+  both, no network surface. (expo-av was REMOVED 2026-12-08: its legacy
+  AVPackage eagerly constructs AVManager at app startup — System.loadLibrary
+  + JNI initHybrid before any JS runs — and an unmaintained, non-New-Arch
+  native lib that loads at every launch is exactly the "crashes on open
+  with no error" failure class. Use expo-audio for local playback.)
 
 When in doubt: implement it on both platforms, or ask the user before
 shipping it on one.
@@ -74,9 +78,14 @@ Syncthing) — separate software the apps never talk to.**
   connections — nothing. If a new dependency needs the network, that is a
   red flag: drop it or replace it. Do not add `electron-updater`,
   `expo-updates`, analytics SDKs, or any permission/manifest entry that
-  implies connectivity. (`expo-av` playing a BUNDLED local asset and
+  implies connectivity. (`expo-audio` playing a BUNDLED local asset and
   `expo-notifications` scheduling LOCAL alarms are fine — they need no
-  network permission and open no socket.)
+  network permission and open no socket.) Also never add an
+  unmaintained native dependency that initializes EAGERLY at app
+  startup (legacy expo BasePackage / eager System.loadLibrary in a
+  package's createInternalModules) — that takes the whole app down
+  before the JS crash reporter can even install; see the expo-av
+  removal in mobile/__tests__/package-contract.test.js.
 - **Android**: the merged manifest of EVERY shipped variant (debug AND
   release) must declare no network permissions — enforced by
   `mobile/plugins/with-offline-manifest.js`, which strips INTERNET /

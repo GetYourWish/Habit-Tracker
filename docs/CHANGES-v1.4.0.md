@@ -13,7 +13,7 @@ byte-identically by the other through `@habit-tracker/core` 1.2.0 → 1.3.0):
    00:00 for the classic midnight rollover. Applies to check-in dating,
    the Today page and the reminder plan.
 3. **Sound + animation on completion** — a short G5→C6 chime (Web Audio on
-   desktop; bundled WAV via expo-av on Android) plus a pop animation
+   desktop; bundled WAV via expo-audio on Android) plus a pop animation
    (CSS keyframe / Animated.spring). Gated by `settings.completionSound`
    (default on).
 4. **Customizable reminder message** — `settings.notifications.
@@ -86,7 +86,7 @@ both editors for the supporting cadences.
 - NEW `ReadingSheet` — the pages slider (dependency-free custom slider),
   +5/+10/+25 chips, "like last time" prefill, add-or-edit save through
   `actions.logReadingCompletion`.
-- NEW `src/celebrate.js` — lazy expo-av chime (bundled
+- NEW `src/celebrate.js` — lazy expo-audio chime (bundled
   `assets/complete.wav`) + the pop spring config.
 - HabitSheet: description field, weekday picker chips, reading section
   (book title + daily pages goal), reminder message field, nudge pool
@@ -97,8 +97,18 @@ both editors for the supporting cadences.
 - Settings: default reminder message, completion sound switch, day-end
   time picker (Calendar).
 - App: notification tap opens that habit's editor (habitId payload).
-- Dependency: `expo-av@16.0.8` (local asset playback only — no network
+- Dependency: `expo-audio@57.0.5` (local asset playback only — no network
   permission involved; the offline manifest markers are unchanged).
+  REPLACED `expo-av@16.0.8` post-release (2026-12-08 crash report
+  "compiles fine, crashes on open"): expo-av is unmaintained, does not
+  support the New Architecture, and its legacy AVPackage eagerly
+  constructs AVManager at APP STARTUP — `System.loadLibrary("expo-av")`
+  plus a JNI `initHybrid()` on every launch, before any JS runs — so a
+  native failure there kills the process with no JavaScript error to
+  show. expo-audio registers only a lazy Kotlin module (zero native code
+  at startup); the chime itself stays lazy + failure-tolerant in
+  `src/celebrate.js`, and `package-contract.test.js` pins expo-av's
+  removal exactly as the old drag-library removals are pinned.
 - Tests: NEW `v1.4.0-features.test.js` (15 tests); notifications-plan and
   habit-sheet expectations updated for the new fields.
 
