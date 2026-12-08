@@ -13,7 +13,7 @@
 //   4. DAY-END TIME: core.effectiveToday keeps 00:45 check-ins on
 //      yesterday's day when the day ends at 02:00 (default).
 //   5. COMPLETION FEEDBACK: the chime module is failure-tolerant (no
-//      expo-av in the test env) and the Today toggle still writes.
+//      expo-audio in the test env) and the Today toggle still writes.
 //   6. DESCRIPTION: habit.description renders on the Today rows.
 //   7. NOTIFICATION TAP: reminders carry habitId in their payload (locked
 //      in notifications-reminders.test.js) — here the actions write the
@@ -280,10 +280,10 @@ describe('v1.4.0 — day end time (default 02:00)', () => {
 })
 
 describe('v1.4.0 — completion feedback', () => {
-  it('the chime degrades to a no-op without expo-av (never throws)', async () => {
-    // expo-av IS installed but unmocked native modules resolve to stubs
-    // under jest-expo — either way the call must resolve, not reject.
-    await expect(playCompletionChime()).resolves.toBeDefined()
+  it('the chime degrades to a no-op without expo-audio (never throws)', async () => {
+    // expo-audio IS installed but unmocked native modules resolve to stubs
+    // under jest-expo — either way the call must return false, never throw.
+    expect(typeof playCompletionChime()).toBe('boolean')
     expect(POP_SPRING.useNativeDriver).toBe(true)
   })
 
