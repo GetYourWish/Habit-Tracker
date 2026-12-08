@@ -39,6 +39,12 @@
       "./plugins/with-crash-log",
       "./plugins/with-offline-manifest",
       [
+        "expo-av",
+        {
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-notifications",
         {
           "icon": "./assets/icon.png",
