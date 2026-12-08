@@ -19,6 +19,14 @@
 //
 // Same failure class as before: the build tooling is happy while the app
 // ships a runtime landmine. CI must catch it first.
+//
+// 2026-12-08 addendum — expo-av joins the removal list after the v1.4.0
+// "crashes on open" report: it is unmaintained, does not support the New
+// Architecture, and its legacy AVPackage eagerly constructs AVManager at
+// APP STARTUP (System.loadLibrary("expo-av") + JNI initHybrid before any
+// JS runs) — a native failure there kills the process with no JS error
+// to show. The completion chime now plays through expo-audio (the
+// SDK-57-supported replacement, purely lazy Kotlin module).
 
 const fs = require('fs')
 const path = require('path')
@@ -29,7 +37,8 @@ const REMOVED_PACKAGES = [
   'react-native-draggable-flatlist',
   'react-native-reanimated',
   'react-native-worklets',
-  'react-native-gesture-handler'
+  'react-native-gesture-handler',
+  'expo-av'
 ]
 
 function listSourceFiles(dir, out = []) {
